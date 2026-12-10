@@ -1,7 +1,9 @@
 """Claude 调用：流式返回 NDJSON，前端 shim 把它还原成 sample / sample.json 的形状。"""
 from __future__ import annotations
-import os, json
+import os, json, logging
 import anthropic
+
+log = logging.getLogger("workbench.claude")
 
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
 EFFORT = {"quick": "low", "default": "medium", "complex": "high"}
@@ -27,7 +29,12 @@ def _err_code(e: Exception) -> str:
     if isinstance(e, anthropic.RateLimitError): return "rate_limited"
     if isinstance(e, (anthropic.RequestTooLargeError,)): return "prompt_too_large"
     if isinstance(e, anthropic.BadRequestError):
-        return "prompt_too_large" if "too long" in str(e).lower() or "too large" in str(e).lower() else "bad_request"
+        m = str(e).lower()
+        if "credit balance" in m or "billing" in m:
+            return "billing"
+        if "image" in m:
+            return "bad_image"
+        return "prompt_too_large" if "too long" in m or "too large" in m else "bad_request"
     if isinstance(e, anthropic.OverloadedError): return "overloaded"
     if isinstance(e, anthropic.APIConnectionError): return "network"
     return "unknown"
@@ -51,4 +58,5 @@ def stream(prompt: str, images: list[dict], tier: str, as_json: bool):
         yield json.dumps({"done": True, "truncated": msg.stop_reason == "max_tokens",
                           "usage": {"in": msg.usage.input_tokens, "out": msg.usage.output_tokens}}) + "\n"
     except anthropic.APIError as e:
+        log.warning("Claude 调用失败 %s: %s", type(e).__name__, str(e)[:500])
         yield json.dumps({"error": _err_code(e), "detail": str(e)[:300]}, ensure_ascii=False) + "\n"

@@ -1,6 +1,7 @@
 """交易员蒸馏工作台 · 后端。"""
 from __future__ import annotations
-import os, time, base64, secrets, datetime as dt
+import os, time, base64, secrets, logging, datetime as dt
+logging.basicConfig(level=logging.INFO)
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
