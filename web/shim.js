@@ -19,6 +19,21 @@
     collection(col){ const c={ limit(){ return c; }, async get(){ const rows=await api('GET','/api/list?col='+q(col)); return {docs: rows.map(x=>({id:x.id, data:()=>x.data}))}; } }; return c; }
   };
   const toB64 = f => new Promise((ok,no)=>{ const fr=new FileReader(); fr.onload=()=>ok(String(fr.result).split(',')[1]); fr.onerror=()=>no(err('bad_image')); fr.readAsDataURL(f); });
+  // 发送前压缩：长边不超过 7800 像素（API 上限 8000）、单张小于约 3.5MB，避免 Anthropic 因图片过大返回 400。
+  const MAX_EDGE = 7800, MAX_BYTES = 3.5e6;
+  async function prepImage(f, mt){
+    let bmp;
+    try{ bmp = await createImageBitmap(f); }catch(_){ throw err('bad_image'); }
+    const long = Math.max(bmp.width, bmp.height);
+    if(long <= MAX_EDGE && f.size <= MAX_BYTES && mt !== 'image/gif'){ bmp.close && bmp.close(); return {media_type:mt, data: await toB64(f)}; }
+    const k = Math.min(1, MAX_EDGE/long), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width*k)); c.height = Math.max(1, Math.round(bmp.height*k));
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(bmp,0,0,c.width,c.height); bmp.close && bmp.close();
+    for(const q of [0.9, 0.8, 0.7, 0.6]){
+      const url = c.toDataURL('image/jpeg', q), data = url.split(',')[1];
+      if(data.length*0.75 <= MAX_BYTES || q === 0.6) return {media_type:'image/jpeg', data};
+    }
+  }
   const MT = {png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'};
   async function call(prompt, o, asJson){
     o = o||{};
@@ -26,7 +41,7 @@
     for(const f of (o.images||[])){
       const mt = (f.type && /^image\/(png|jpeg|webp|gif)$/.test(f.type)) ? f.type : MT[((f.name||'').split('.').pop()||'').toLowerCase()];
       if(!mt) throw err('bad_image');
-      images.push({media_type:mt, data: await toB64(f)});
+      images.push(await prepImage(f, mt));
     }
     let r;
     try{ r = await fetch('/api/claude', {method:'POST', headers:{'Content-Type':'application/json'}, signal:o.signal,
