@@ -1,0 +1,185 @@
+/* ---------- 步骤 7：回测（后端模式） ---------- */
+const BT_FEATS = {ret_1:'前 1 日涨跌',ret_3:'前 3 日涨跌',ret_7:'前 7 日涨跌',ret_30:'前 30 日涨跌',dd_20:'距 20 日最高价',dd_60:'距 60 日最高价',up_20:'距 20 日最低价',sma_ratio_20:'相对 20 日均线',sma_ratio_50:'相对 50 日均线',vol_20:'20 日年化波动率',rsi_14:'RSI(14)，0–100',funding_8h:'当日平均资金费率（8 小时口径）',funding_avg_3:'前 3 日平均资金费率（8 小时口径）'};
+const isoDay = ms => new Date(ms).toISOString().slice(0,10);
+const pct = (x,d) => x==null||!Number.isFinite(x) ? '—' : (x*100).toFixed(d??1)+'%';
+function btDefaults(){
+  const end=new Date(), start=new Date(end.getTime()-3*365*864e5);
+  const hl=(S.p.hl||[])[0]; const coin=btGuessAsset();
+  return {asset:coin, start:isoDay(start), end:isoDay(end), is_start:hl&&hl.from?isoDay(hl.from):'', is_end:hl&&hl.to?isoDay(hl.to):'', capital:10000, fee:0.045, slippage:0.05, use_funding:true};
+}
+function btGuessAsset(){
+  const n={}; ((S.rules&&S.rules.rules)||[]).forEach(r=>String(r.asset||'').toUpperCase().split(/[^A-Z0-9]+/).forEach(a=>{ if(a&&a.length<=6&&!/^(USDT?|ALL|全部)$/.test(a)) n[a]=(n[a]||0)+1; }));
+  const best=Object.entries(n).sort((a,b)=>b[1]-a[1])[0]; return best?best[0]:'BTC';
+}
+async function btLoad(){
+  if(S.bt && S.bt.pid===S.pid) return;
+  let d=null; try{ d=await store.get(P.misc(S.pid,'backtest')); }catch(_){}
+  S.bt=Object.assign({pid:S.pid, cfg:btDefaults(), strategy:null, text:'', mapped:[], untrans:[], result:null, err:null}, d||{}, {pid:S.pid});
+  S.bt.cfg=Object.assign(btDefaults(), S.bt.cfg||{}); S.bt.helper=false;
+  for(const k of (S.bt.mkts||[])) await mktGet(k);
+}
+async function btSave(){ const {pid, ...rest}=S.bt; const keep=Object.assign({}, rest); if(keep.result){ keep.result=Object.assign({}, keep.result, {curve:btThin(keep.result.curve, 700).map(p=>({t:p.t,eq:Math.round(p.eq*100)/100,bh:Math.round(p.bh*100)/100,px:p.px})), trades:(keep.result.trades||[]).slice(-200).map(({events,...t})=>t)}); } try{ await store.set(P.misc(S.pid,'backtest'), keep); }catch(e){ dbFail(e); } }
+function btThin(c, n){ if(!c||c.length<=n) return c; const step=Math.ceil(c.length/n); return c.filter((_,i)=>i%step===0||i===c.length-1); }
+function btPrompt(){
+  const ev=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,evalRule(r))).filter(r=>r.tier!=='out');
+  const cur=S.skills[S.skills.length-1];
+  const rules=ev.map((r,i)=>'R'+(i+1)+' ['+(r.tier==='in'?'采纳':'观察区')+'] IF '+r.if+' THEN '+r.then+(r.asset?'（资产：'+r.asset+'）':'')).join('\n');
+  return '你要把一位交易员的 Skill 翻译成可回测的日线策略 JSON。只能使用下面列出的指标，所有比例用小数（-0.15 表示 -15%），信号在日线收盘时计算、下一根开盘成交。\n\n'+
+  '可用指标 feature：\n'+Object.entries(BT_FEATS).map(([k,v])=>'- '+k+'：'+v).join('\n')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
+  '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"feature":"rsi_14","op":">","value":70}]}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
+  '要求：entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
+  '交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
+}
+async function btConvert(){
+  if(S.busy) return; S.busy='把 Skill 翻译成回测策略'; S.ctl=new AbortController(); S.stop=false; render();
+  try{
+    const r=await ask(btPrompt(),{modelTier:'complex'});
+    if(!r||!r.strategy) throw {code:'invalid_json'};
+    const st=r.strategy; st.asset=String(st.asset||S.bt.cfg.asset||'BTC').toUpperCase();
+    S.bt.strategy=st; S.bt.text=JSON.stringify(st,null,2); S.bt.mapped=Array.isArray(r.mapped)?r.mapped:[]; S.bt.untrans=Array.isArray(r.untranslatable)?r.untranslatable:[]; S.bt.notes=String(r.notes||'');
+    S.bt.cfg.asset=st.asset; S.bt.result=null; S.bt.err=null; await btSave(); note('策略已生成，可以检查和修改 JSON，然后运行回测。','ok');
+  }catch(e){ console.error('btConvert', e); note(e&&e.code?sampleErr(e):'生成策略失败：'+(e&&e.message||e),'err'); }
+  finally{ S.busy=null; S.ctl=null; render(); }
+}
+async function btRun(){
+  if(S.busy) return; let st;
+  try{ st=JSON.parse(S.bt.text); }catch(_){ S.bt.err='策略 JSON 格式不对，请检查括号和逗号。'; return render(); }
+  const c=S.bt.cfg, coin=String(c.asset||'').toUpperCase(); const errs=BT.validate(st);
+  if(errs.length){ S.bt.err='策略有问题：'+errs.join('；'); return render(); }
+  const m=await mktGet(coin); if(!m){ S.bt.err='还没有 '+coin+' 的行情数据，先在上面“行情数据”里拉取或上传。'; return render(); }
+  const bars=m.t.map((t,i)=>({t,o:m.o[i],h:m.h[i],l:m.l[i],c:m.c[i]})); const fund={}; m.t.forEach((t,i)=>{ if(m.f&&m.f[i]!=null) fund[BT.dayOf(t)]=m.f[i]; });
+  const s0=Date.parse(c.start), e0=Date.parse(c.end)+864e5-1; const startMs=Math.max(s0, bars[0].t+60*864e5);
+  if(e0-startMs<30*864e5){ S.bt.err='可用区间不足 30 天：'+coin+' 行情覆盖 '+isoDay(m.t[0])+' → '+isoDay(m.t[m.t.length-1])+'，前 60 天用于指标预热。'; return render(); }
+  if(c.use_funding && !(m.f||[]).some(x=>x!=null)) note('这份行情没有资金费率，本次回测不计资金费。','');
+  S.busy='正在回测'; S.bt.err=null; render(); await new Promise(r=>setTimeout(r,30));
+  try{
+    const r=BT.run(bars, fund, st, {capital:+c.capital, fee:(+c.fee)/100, slippage:(+c.slippage)/100, use_funding:!!c.use_funding, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null});
+    r.asset=coin; r.range={start:startMs, end:Math.min(e0, m.t[m.t.length-1]), first_bar:m.t[0]}; r.src=m.src;
+    S.bt.strategy=st; S.bt.result=Object.assign(r,{at:Date.now(), cfg:Object.assign({},c)}); setStep(6); await btSave();
+  }catch(e){ S.bt.err='回测失败：'+(e.message||e); }
+  finally{ S.busy=null; render(); }
+}
+/* ---------- 行情数据：拉取器 / CSV ---------- */
+const mktCache={};
+async function mktGet(coin){ if(!coin) return null; const k=S.pid+'|'+coin; if(k in mktCache) return mktCache[k]; let d=null; try{ d=await store.get(P.misc(S.pid,'mkt_'+coin)); }catch(_){} mktCache[k]=d; return d; }
+async function mktPut(m){ const r6=x=>x==null?null:+(+x).toPrecision(7); m.o=m.o.map(r6); m.h=m.h.map(r6); m.l=m.l.map(r6); m.c=m.c.map(r6); if(m.f) m.f=m.f.map(x=>x==null?null:+(+x).toPrecision(5));
+  const size=JSON.stringify(m).length; if(size>240000) throw new Error('行情太长（'+m.t.length+' 根），请缩短日期范围');
+  await store.set(P.misc(S.pid,'mkt_'+m.coin), m); mktCache[S.pid+'|'+m.coin]=m; S.bt.mkts=[...new Set([...(S.bt.mkts||[]), m.coin])]; await btSave(); }
+function mktFromBars(coin, bars, fundDaily, src){ bars=bars.filter(b=>[b.o,b.h,b.l,b.c].every(Number.isFinite)).sort((a,b)=>a.t-b.t); const seen=new Set(); bars=bars.filter(b=>{ const d=BT.dayOf(b.t); if(seen.has(d)) return false; seen.add(d); return true; });
+  return {coin, src, at:Date.now(), t:bars.map(b=>BT.dayOf(b.t)), o:bars.map(b=>b.o), h:bars.map(b=>b.h), l:bars.map(b=>b.l), c:bars.map(b=>b.c), f:bars.map(b=>{ const v=fundDaily[BT.dayOf(b.t)]; return v==null?null:v; })}; }
+function mktParseCsv(text, fallbackCoin){
+  const lines=text.replace(/^\uFEFF/,'').split(/\r?\n/).filter(x=>x.trim()); if(lines.length<2) throw new Error('CSV 是空的');
+  const sep=lines[0].includes('\t')?'\t':','; const hd=lines[0].split(sep).map(x=>x.trim().toLowerCase().replace(/^"|"$/g,''));
+  const col=(...ns)=>hd.findIndex(h=>ns.includes(h)); const ci={d:col('date','time','timestamp','datetime','日期','时间'), o:col('open','开盘','开盘价'), h:col('high','最高','最高价'), l:col('low','最低','最低价'), c:col('close','收盘','收盘价'), coin:col('coin','symbol','asset','标的','币种'), f8:col('funding_8h','funding','资金费率'), fd:col('funding_daily','funding_day')};
+  if([ci.d,ci.h,ci.l,ci.c].some(i=>i<0)) throw new Error('CSV 至少需要 date, high, low, close 列（open 可选，funding_8h 可选）');
+  const by={};
+  for(const ln of lines.slice(1)){ const v=ln.split(sep).map(x=>x.trim().replace(/^"|"$/g,'')); let ts=v[ci.d]; let t=/^\d{10,13}$/.test(ts)?(+ts<1e12?+ts*1000:+ts):Date.parse(ts.length===10?ts+'T00:00:00Z':ts); if(!Number.isFinite(t)) continue;
+    const coin=String(ci.coin>=0?v[ci.coin]:fallbackCoin||'').toUpperCase().replace(/[-_/]?(USDT|USDC|USD|PERP)$/,''); if(!coin) continue;
+    const c=+v[ci.c]; const b={t, o:ci.o>=0?+v[ci.o]:c, h:+v[ci.h], l:+v[ci.l], c}; const g=by[coin]||(by[coin]={bars:[],fund:{}}); g.bars.push(b);
+    const fv=ci.fd>=0&&v[ci.fd]!==''?+v[ci.fd]:(ci.f8>=0&&v[ci.f8]!==''?+v[ci.f8]*3:null); if(fv!=null&&Number.isFinite(fv)) g.fund[BT.dayOf(t)]=fv; }
+  return Object.entries(by).map(([coin,g])=>mktFromBars(coin,g.bars,g.fund,'CSV'));
+}
+async function mktImport(f){
+  try{
+    const text=await f.text(); let list=[];
+    if(/\.json$/i.test(f.name)){ const j=JSON.parse(text);
+      if(j.kind==='hl-market'){ for(const x of j.markets||[]){ const fund={}; for(const k in (x.funding||{})) fund[+k]=x.funding[k]; list.push(mktFromBars(x.coin, x.bars, fund, 'Hyperliquid')); } }
+      else throw new Error('不是行情拉取器生成的文件'); }
+    else list=mktParseCsv(text, S.bt.cfg.asset);
+    if(!list.length) throw new Error('没有读到有效的行');
+    for(const m of list) await mktPut(m); S.bt.helper=false;
+    note('已导入 '+list.map(m=>m.coin+'（'+m.t.length+' 天，'+isoDay(m.t[0])+' → '+isoDay(m.t[m.t.length-1])+(m.f.some(x=>x!=null)?'，含资金费率':'')+'）').join('、'),'ok');
+    if(list.length===1) S.bt.cfg.asset=list[0].coin; await btSave();
+  }catch(e){ note('导入行情失败：'+(e.message||e),'err'); }
+  render();
+}
+async function mktFetchDirect(coin, s, e){
+  const bars=[]; let st=s; while(st<e){ const r=await hlPost({type:'candleSnapshot',req:{coin,interval:'1d',startTime:st,endTime:e}}); if(!Array.isArray(r)||!r.length) break; r.forEach(k=>bars.push({t:+k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c})); const last=+r[r.length-1].t; if(r.length<5000||last<=st) break; st=last+1; }
+  const fund={}; if(!coin.startsWith('@')){ let fs=bars.length?bars[0].t:s; for(let i=0;i<400;i++){ const r=await hlPost({type:'fundingHistory',coin,startTime:fs,endTime:e}); if(!Array.isArray(r)||!r.length) break; r.forEach(x=>{ const d=BT.dayOf(+x.time); fund[d]=(fund[d]||0)+(+x.fundingRate); }); const last=+r[r.length-1].time; if(r.length<500||last<=fs) break; fs=last+1; await new Promise(z=>setTimeout(z,400)); } }
+  return mktFromBars(coin, bars, fund, 'Hyperliquid');
+}
+async function mktFetch(){
+  const c=S.bt.cfg, coins=String(c.asset||'').toUpperCase().split(/[\s,，]+/).filter(Boolean); if(!coins.length) return note('先填标的。','err');
+  const s=Date.parse(c.start)-90*864e5, e=Date.parse(c.end)+864e5;
+  S.busy='正在拉取 '+coins.join('、')+' 的行情'; render();
+  try{ for(const coin of coins){ const m=await mktFetchDirect(coin, s, e); if(!m.t.length) throw new Error(coin+' 在 Hyperliquid 上没有日线'); await mktPut(m); } note('已拉取 '+coins.join('、')+' 的行情。','ok'); S.bt.helper=false; }
+  catch(err){ S.bt.helper=true; if(err&&/没有日线/.test(err.message)) note(err.message,'err'); }
+  finally{ S.busy=null; render(); }
+}
+function mktHelperHtml(coins, start, end){
+  const E='<'+'/script>';
+  const js='const DAY=864e5;const L=document.getElementById("log");const log=t=>{L.textContent+="\\n"+t;};const sleep=ms=>new Promise(r=>setTimeout(r,ms));'+
+  'async function post(b){let d=2000;for(let i=0;i<8;i++){try{const r=await fetch("https://api.hyperliquid.xyz/info",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});if(r.status===429||r.status>=500){log("接口限流，等待 "+d/1000+" 秒…");await sleep(d);d=Math.min(d*2,30000);continue;}if(!r.ok)throw new Error("HTTP "+r.status);return await r.json();}catch(e){if(i===7)throw e;await sleep(d);d=Math.min(d*2,30000);}}}'+
+  'async function one(coin,s,e){const bars=[];let st=s;while(st<e){const r=await post({type:"candleSnapshot",req:{coin,interval:"1d",startTime:st,endTime:e}});if(!Array.isArray(r)||!r.length)break;r.forEach(k=>bars.push({t:+k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c}));const last=+r[r.length-1].t;if(r.length<5000||last<=st)break;st=last+1;}'+
+  'log(coin+"：日线 "+bars.length+" 根");const funding={};if(!coin.startsWith("@")&&bars.length){let fs=bars[0].t,n=0;for(let i=0;i<500;i++){const r=await post({type:"fundingHistory",coin,startTime:fs,endTime:e});if(!Array.isArray(r)||!r.length)break;r.forEach(x=>{const t=+x.time;const d=t-t%DAY;funding[d]=(funding[d]||0)+(+x.fundingRate);});n+=r.length;const last=+r[r.length-1].time;if(i%10===0)log(coin+"：资金费率已取到 "+new Date(last).toISOString().slice(0,10));if(r.length<500||last<=fs)break;fs=last+1;await sleep(500);}log(coin+"：资金费率 "+n+" 条");}return{coin,bars,funding};}'+
+  'async function run(){const coins=document.getElementById("c").value.toUpperCase().split(/[\\s,，]+/).filter(Boolean);const s=Date.parse(document.getElementById("s").value)-90*DAY,e=Date.parse(document.getElementById("e").value)+DAY;if(!coins.length||!Number.isFinite(s)||!Number.isFinite(e)){log("币种或日期不对");return;}'+
+  'document.getElementById("go").disabled=true;L.textContent="开始拉取（多拉 90 天用于指标预热），每个币约 1 分钟";try{const markets=[];for(const c of coins)markets.push(await one(c,s,e));const out={kind:"hl-market",version:1,fetchedAt:Date.now(),markets};'+
+  'const url=URL.createObjectURL(new Blob([JSON.stringify(out)],{type:"application/json"}));const d=document.getElementById("dl");d.href=url;d.download="hl-market-"+coins.join("-")+".json";d.hidden=false;d.click();log("完成，已下载 hl-market-"+coins.join("-")+".json，把它拖回工作台第 7 步的“行情数据”区域。");}catch(x){log("失败："+(x.message||x)+"。稍后再点开始拉取。");}document.getElementById("go").disabled=false;}'+
+  'document.getElementById("go").onclick=run;run();';
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hyperliquid 行情拉取器</title><style>body{font:15px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;max-width:720px;margin:40px auto;padding:0 16px;color:#15171c}input{font:inherit;padding:8px;border:1px solid #ccc;border-radius:8px;margin:4px 8px 4px 0}button,a.b{font:inherit;margin-top:10px;padding:8px 16px;border-radius:8px;border:0;background:#2550e0;color:#fff;cursor:pointer;text-decoration:none;display:inline-block}pre{background:#f4f5f7;padding:12px;border-radius:8px;white-space:pre-wrap;font-size:13px}</style></head><body>'+
+  '<h1>Hyperliquid 行情拉取器</h1><p>从 Hyperliquid 公开接口拉取日线 K 线和每小时资金费率（按天汇总），生成一个 .json 文件，拖回交易员蒸馏工作台第 7 步即可回测。只访问公开行情，不涉及任何账户。</p>'+
+  '<label>币种（多个用逗号）<br><input id="c" value="'+esc(coins)+'"></label><br><label>开始 <input id="s" type="date" value="'+esc(start)+'"></label><label>结束 <input id="e" type="date" value="'+esc(end)+'"></label><br><button id="go">开始拉取</button> <a id="dl" class="b" hidden>再次下载结果</a><pre id="log">准备就绪</pre><script>'+js+E+'</body></html>';
+}
+function btChart(res){
+  const c=res.curve; if(!c||c.length<2) return '';
+  const W=760,H=260,L=56,R=12,T=12,B=28; const t0=c[0].t,t1=c[c.length-1].t;
+  const vals=c.flatMap(p=>[p.eq,p.bh]).filter(Number.isFinite); let lo=Math.min(...vals), hi=Math.max(...vals); if(hi===lo) hi=lo+1;
+  const x=t=>L+(t-t0)/(t1-t0||1)*(W-L-R), y=v=>T+(1-(v-lo)/(hi-lo))*(H-T-B);
+  const path=k=>c.map((p,i)=>(i?'L':'M')+x(p.t).toFixed(1)+' '+y(p[k]).toFixed(1)).join('');
+  const cfg=res.cfg||{}; let band='';
+  if(cfg.is_start&&cfg.is_end){ const a=Math.max(t0,Date.parse(cfg.is_start)), b=Math.min(t1,Date.parse(cfg.is_end)); if(b>a) band='<rect x="'+x(a).toFixed(1)+'" y="'+T+'" width="'+(x(b)-x(a)).toFixed(1)+'" height="'+(H-T-B)+'" fill="var(--accbg)"/><text x="'+(x(a)+4).toFixed(1)+'" y="'+(T+12)+'" font-size="11" fill="var(--mute)">交易员记录期间</text>'; }
+  const ticks=[0,0.25,0.5,0.75,1].map(f=>lo+(hi-lo)*f);
+  const yt=ticks.map(v=>'<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v).toFixed(1)+'" y2="'+y(v).toFixed(1)+'" stroke="var(--line)" stroke-width="1"/><text x="'+(L-6)+'" y="'+(y(v)+4).toFixed(1)+'" text-anchor="end" font-size="11" fill="var(--mute)">'+Math.round(v).toLocaleString('zh-CN')+'</text>').join('');
+  const nx=5, xt=Array.from({length:nx},(_,i)=>t0+(t1-t0)*i/(nx-1)).map(t=>'<text x="'+x(t).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle" font-size="11" fill="var(--mute)">'+isoDay(t).slice(0,7)+'</text>').join('');
+  return '<figure style="margin:12px 0 0"><svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="策略权益与买入持有对比">'+band+yt+xt+'<path d="'+path('bh')+'" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/><path d="'+path('eq')+'" fill="none" stroke="var(--acc)" stroke-width="2"/></svg><figcaption class="small mute row" style="gap:16px"><span><b style="color:var(--acc)">━</b> 策略权益</span><span><b style="color:var(--mute)">┅</b> 买入持有 '+esc(res.asset)+'</span></figcaption></figure>';
+}
+function btMetrics(res){
+  const m=res.metrics, cols=[['full','全周期'],['in_sample','记录期间'],['out_sample','记录期外']].filter(([k])=>m[k]);
+  const rows=[['总收益','total_return',v=>pct(v)],['年化收益','cagr',v=>pct(v)],['最大回撤','max_drawdown',v=>pct(v)],['夏普（年化）','sharpe',v=>v==null?'—':v.toFixed(2)],['交易次数','trades',v=>v??'—'],['胜率','win_rate',v=>pct(v,0)],['盈亏比（总盈利 / 总亏损）','profit_factor',v=>v==null?'—':v.toFixed(2)],['平均持仓天数','avg_hold_bars',v=>v==null?'—':v.toFixed(1)],['同期买入持有','buy_hold',v=>pct(v)],['天数','days',v=>v]];
+  const tone=(k,v)=>k==='total_return'||k==='cagr'?(v>0?' style="color:var(--hi)"':v<0?' style="color:var(--lo)"':''):'';
+  return '<div class="scroll"><table><thead><tr><th>指标</th>'+cols.map(([,l])=>'<th class="num">'+l+'</th>').join('')+'</tr></thead><tbody>'+rows.map(([l,k,f])=>'<tr><td>'+l+'</td>'+cols.map(([c])=>'<td class="num"'+tone(k,m[c][k])+'>'+esc(f(m[c][k]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+
+    '<p class="small mute" style="margin-top:6px">手续费合计 '+fmtN(Math.round(m.full.fees||0))+' · 资金费合计 '+fmtN(Math.round(m.full.funding||0))+'（正数 = 支出）'+(res.liquidated?' · <b style="color:var(--lo)">账户被强平</b>':'')+'</p>';
+}
+function btTrades(res){
+  const ts=res.trades||[]; if(!ts.length) return '<p class="mute small" style="margin-top:10px">区间内没有触发任何交易。可以放宽开仓条件后再试。</p>';
+  const list=ts.slice(-60).reverse();
+  return '<details style="margin-top:12px"><summary>逐笔交易（'+ts.length+' 笔'+(ts.length>60?'，显示最近 60 笔':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>平仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">平仓价</th><th class="num">盈亏</th><th>原因</th></tr></thead><tbody>'+
+    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td>'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
+}
+function mktPanel(){
+  const b=S.bt, list=(b.mkts||[]); const coin=String(b.cfg.asset||'').toUpperCase(); const has=list.includes(coin);
+  const rows=list.map(k=>{ const m=mktCache[S.pid+'|'+k]; return '<span class="tag'+(k===coin?' hi':'')+'">'+esc(k)+(m?' · '+m.t.length+' 天 · '+isoDay(m.t[0])+' → '+isoDay(m.t[m.t.length-1])+(m.f&&m.f.some(x=>x!=null)?' · 含资金费':' · 无资金费')+' · '+esc(m.src||''):'')+'</span>'; }).join(' ');
+  const helper=b.helper?'<div class="banner" style="margin-top:10px"><b>还差一步。</b>页面运行在沙盒里，不能直接访问 Hyperliquid。请下载行情拉取器，用浏览器打开，它会拉取 '+esc(coin)+' 从 '+esc(b.cfg.start)+' 起的日线和资金费率并下载一个 hl-market-….json，再把它拖到本区域或点“导入行情文件”。<div class="row" style="margin-top:8px">'+(S.dl?'<button class="sm pri" data-act="mkthelper">下载行情拉取器</button>':'')+'<button class="sm" data-act="mktcopy">复制拉取器代码</button></div></div>':'';
+  return '<div class="panel" data-btdrop="1"><div class="row" style="justify-content:space-between"><div><h3>行情数据</h3><p class="small mute">回测需要标的的日线；资金费率可选。可以从 Hyperliquid 拉取，也可以上传你自己的 CSV（列：date, open, high, low, close，可选 funding_8h 和 coin；适合其他交易所或股票）。</p></div><div class="row">'+
+    '<button class="sm'+(has?'':' pri')+'" data-act="mktfetch"'+(S.busy?' disabled':'')+'>从 Hyperliquid 拉取 '+esc(coin||'')+'</button><button class="sm" data-act="mktpick">导入行情文件</button></div></div>'+
+    (rows?'<div style="margin-top:8px">'+rows+'</div>':'<p class="small" style="margin-top:8px;color:var(--mid)">还没有行情数据。</p>')+helper+'</div>';
+}
+function vBacktest(){
+  if(!S.bt || S.bt.pid!==S.pid){ btLoad().then(render); return busyBox('正在载入回测设置'); }
+  const b=S.bt, c=b.cfg, hasSkill=S.skills.length>0;
+  const inp=(k,l,type,extra)=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input data-bt="'+k+'" type="'+(type||'text')+'" value="'+esc(c[k])+'"'+(extra||'')+'></label>';
+  const set='<div class="panel"><h2>第 7 步 · 回测</h2><p class="small mute" style="margin:6px 0 12px">回测在你的浏览器里运行，用下面导入的日线行情和资金费率。信号按日线收盘计算、次日开盘成交；止损先于止盈判定；包含手续费、滑点和每日资金费。“记录期间”默认取导入地址的成交覆盖时段，用来对比交易员实际操作期和其他时期的表现。</p>'+
+    '<div class="row" style="gap:12px;align-items:flex-end">'+inp('asset','标的','text',' style="width:90px"')+inp('start','开始','date')+inp('end','结束','date')+inp('is_start','记录期间 · 开始','date')+inp('is_end','记录期间 · 结束','date')+inp('capital','初始资金','number',' style="width:110px" min="100"')+inp('fee','手续费 %','number',' style="width:80px" step="0.005" min="0"')+inp('slippage','滑点 %','number',' style="width:80px" step="0.01" min="0"')+
+    '<label class="row small" style="gap:6px"><input type="checkbox" data-bt="use_funding"'+(c.use_funding?' checked':'')+'> 计入资金费</label></div></div>';
+  const mapped=(b.mapped.length||b.untrans.length)?'<div class="row" style="gap:16px;align-items:flex-start;margin-top:12px"><div style="flex:1 1 300px"><h3>已翻译 '+b.mapped.length+'</h3><ul class="small">'+b.mapped.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.how)+'</li>').join('')+'</ul></div><div style="flex:1 1 300px"><h3>无法回测 '+b.untrans.length+'</h3><ul class="small">'+b.untrans.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.why)+'</li>').join('')+'</ul></div></div>'+(b.notes?'<p class="small mute" style="margin-top:6px">假设：'+esc(b.notes)+'</p>':''):'';
+  const strat=mktPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
+    (hasSkill?'':'<p class="small" style="color:var(--mid);margin-top:8px">还没有 Skill，先完成第 6 步。</p>')+
+    (b.text?'<textarea id="btjson" spellcheck="false" style="width:100%;min-height:260px;margin-top:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px">'+esc(b.text)+'</textarea>':'')+mapped+
+    (b.err?'<div class="banner err" style="margin-top:10px">'+esc(b.err)+'</div>':'')+
+    '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="pri" data-act="btrun"'+(S.busy||!b.text?' disabled':'')+'>运行回测</button></div></div>';
+  const r=b.result;
+  const res=r?'<div class="panel"><div class="row" style="justify-content:space-between"><h3>结果 · '+esc(r.asset)+' '+isoDay(r.range.start)+' → '+isoDay(r.range.end)+'</h3><span class="small mute">'+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</span></div>'+
+    (r.range.start>Date.parse(c.start)+864e5*2?'<p class="small" style="color:var(--mid)">'+esc(r.asset)+' 在 Hyperliquid 的日线从 '+isoDay(r.range.first_bar)+' 开始，扣除 60 天指标预热后从 '+isoDay(r.range.start)+' 起算。</p>':'')+
+    btChart(r)+btMetrics(r)+btTrades(r)+'</div>':'';
+  const later='<div class="panel"><h3>第 8–10 步 · Vault 与经营权（未接入）</h3><p class="small mute">创建 Vault、公开或私密经营、定价依赖 R25 / TopNod 的账户与资金接口。</p></div>';
+  return (S.busy?busyBox():'')+set+strat+res+later;
+}
+document.addEventListener('change', ev=>{ const el=ev.target.closest&&ev.target.closest('[data-bt]'); if(!el||!S.bt) return; const k=el.dataset.bt; S.bt.cfg[k]=el.type==='checkbox'?el.checked:el.value; if(k==='asset') S.bt.cfg.asset=String(el.value).toUpperCase().trim(); btSave(); });
+document.addEventListener('input', ev=>{ if(ev.target.id==='btjson' && S.bt){ S.bt.text=ev.target.value; clearTimeout(S.btT); S.btT=setTimeout(btSave, 800); } });
+document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act]'); if(!b) return; if(b.dataset.act==='btconvert') btConvert(); if(b.dataset.act==='btrun') btRun();
+  if(b.dataset.act==='mktfetch') mktFetch();
+  if(b.dataset.act==='mktpick'){ const i=document.createElement('input'); i.type='file'; i.accept='.json,.csv,.tsv,.txt'; i.onchange=()=>{ if(i.files[0]) mktImport(i.files[0]); }; i.click(); }
+  if(b.dataset.act==='mkthelper'){ const c=S.bt.cfg; S.dl.save({filename:'hyperliquid-行情拉取器-'+String(c.asset).slice(0,12)+'.html', data:mktHelperHtml(c.asset, isoDay(Date.parse(c.start)), c.end)}).catch(()=>note('下载没有完成，可以改用“复制拉取器代码”。','err')); }
+  if(b.dataset.act==='mktcopy'){ const c=S.bt.cfg; navigator.clipboard.writeText(mktHelperHtml(c.asset, c.start, c.end)).then(()=>note('已复制。在电脑上新建文本文件，粘贴后保存为 .html，再用浏览器打开。','ok'),()=>note('复制失败','err')); }
+});
+['dragover','dragleave','drop'].forEach(type=>document.addEventListener(type, ev=>{ const z=ev.target.closest&&ev.target.closest('[data-btdrop]'); if(!z) return; ev.preventDefault(); ev.stopPropagation(); z.classList.toggle('drag', type==='dragover'); if(type==='drop'&&ev.dataTransfer.files[0]) mktImport(ev.dataTransfer.files[0]); }, true));
