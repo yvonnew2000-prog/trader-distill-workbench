@@ -21,6 +21,14 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html');
     it('fchat_0_2','fchat',{speaker:'路人甲',kind:'评价',scores:sc(90,90,90,90)}), // 他人 → 45
     it('fchat_0_3','fchat',{crossAdj:35,scores:sc(90,90,90,90)}),            // 与实盘不符 → 40
     it('fchat_0_4','fchat',{kind:'交易',sub:'A1',scores:sc(90,90,90,90)})]}); // 聊天自述成交，不算实盘 → 75
+  const G=(nc)=>({observable:true,executable:true,no_future:true,no_conflict:nc});
+  const rule=(id,o)=>Object.assign({id,sub:'A2',if:'x',then:'y',kind:'开仓',asset:'BTC',evidence:[],gates:G(true),weakness:false,verify:'不适用',note:'',override:null},o);
+  store.set(R+'/misc/rules',{at:Date.now(),basedOn:7,rules:[
+    rule('R1',{evidence:['fapi_0_1','fapi_0_0'],gates:G(false),note:'与浮亏禁加仓护栏冲突，护栏优先'}),  // 实盘支撑 + 只和护栏冲突 → 采纳
+    rule('R4',{evidence:['fapi_0_1','fapi_0_0'],gates:G(false),note:'与 R5 定投加多方向相反'}),          // 和普通规则冲突 → 观察
+    rule('R5',{kind:'仓位',evidence:['fapi_0_1','fapi_0_0'],gates:G(false),note:'与 R4 冲突'}),
+    rule('R6',{kind:'风控',evidence:['fapi_0_0'],gates:G(false),weakness:true,note:'与 R1 冲突'}),       // 护栏 → 采纳
+    rule('R7',{evidence:['fchat_0_0','fchat_0_1'],gates:G(false),note:'护栏优先'})]});                 // 只有言论 → 观察
   window.__store=store;
   const snap=(id,d)=>({id,exists:d!==undefined,data:()=>d});
   const db={doc:p=>({get:async()=>snap(p.split('/').pop(),store.get(p)),set:async d=>{ store.set(p,JSON.parse(JSON.stringify(d))); },delete:async()=>{store.delete(p)}}),
@@ -47,5 +55,12 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html');
  await pg.click('[data-act=edit][data-id=fchat_0_4]'); await pg.selectOption('select[name=tierOv]','T1'); await pg.click('form.item button[type=submit]'); await pg.waitForTimeout(300);
  rows=await read(); const m=rows.find(r=>r.text==='fchat_0_4'); console.log('manual', m.tag, m.v); if(!m.tag.startsWith('T1')) bad++;
  await pg.screenshot({path:path.join(require('os').tmpdir(),'tiers.png'),fullPage:true});
+ // 第 5 步：实盘支撑的开仓规则不因护栏而进观察区
+ await pg.click('[data-act=go][data-v=rules]'); await pg.waitForTimeout(400);
+ const rr=await pg.$$eval('.rule',els=>els.map(e=>({id:e.querySelector('.num').textContent, t:e.textContent})));
+ const tierOf=id=>{ const r=rr.find(x=>x.id===id); return !r?'?':/受护栏约束|证据达标|弱点改写/.test(r.t)?'in':/冲突|证据不足/.test(r.t)?'watch':'?'; };
+ const wantR={R1:'in',R4:'watch',R6:'in',R7:'watch'};
+ for(const [id,t] of Object.entries(wantR)){ const got=tierOf(id); console.log(got===t?'ok ':'BAD', id, got); if(got!==t) bad++; }
+ const r1=rr.find(x=>x.id==='R1'); console.log('R1 why has guard note:', /受护栏约束（R6 优先）/.test(r1.t)); if(!/受护栏约束（R6 优先）/.test(r1.t)) bad++;
  console.log('page errors:', errs.length?errs:'none', '| failures:', bad); await b.close(); process.exit(bad||errs.length?1:0);
 })();

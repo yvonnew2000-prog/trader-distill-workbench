@@ -639,7 +639,12 @@ function evalRule(r){
   const items=new Map(allItems().map(i=>[i.id,i])); const ev=r.evidence.map(id=>items.get(id)).filter(Boolean);
   const files=new Set(ev.map(i=>i.fid)); const strongOne=ev.some(i=>scoreOf(i).v>=75 && evTier(i)[0]==='T');
   const strong = (ev.length>=2 && (files.size>=2 || ev.length>=3)) || strongOne || (ev.length>=2);
-  const g=r.gates; const hard=['observable','executable','no_future'].filter(k=>!g[k]); const conflict=!g.no_conflict;
+  const g=r.gates; const hard=['observable','executable','no_future'].filter(k=>!g[k]); let conflict=!g.no_conflict;
+  /* 实盘支撑的规则只和护栏 / 风控规则“冲突”时，属于优先级关系，不算矛盾：采纳，并注明受护栏约束 */
+  const tBacked=ev.some(i=>evTier(i)[0]==='T' && scoreOf(i).v>=75);
+  const others=((S.rules&&S.rules.rules)||[]).filter(x=>x.id!==r.id); const refs=others.filter(x=>new RegExp('\\b'+x.id+'\\b').test(r.note||''));
+  const guardOnly = conflict && !r.weakness && (refs.length ? refs.every(x=>x.weakness||x.kind==='风控'||x.kind==='回避') : /护栏|风控|约束|优先/.test(r.note||''));
+  let guardNote=''; if(guardOnly && tBacked){ conflict=false; guardNote='；受护栏约束（'+(refs.map(x=>x.id).join('、')||others.filter(x=>x.weakness).map(x=>x.id).join('、')||'风控规则')+' 优先）'; }
   const allUnv = ev.length && ev.every(i=>i.status==='pending' && scoreOf(i).v<75);
   let tier, why;
   if(hard.length){ tier='out'; why='硬门槛未过：'+hard.map(k=>({observable:'不可观测',executable:'不可执行',no_future:'含未来函数',no_conflict:'与其他规则矛盾'})[k]).join('、'); }
@@ -649,7 +654,7 @@ function evalRule(r){
   else if(r.weakness){ tier='watch'; why='护栏规则缺少可用证据（相关条目可能是低分或未确认）'; }
   else if(!strong){ tier='watch'; why='证据不足（需 ≥2 条独立证据，或 1 条有交易记录支撑的高可信度证据）'; }
   else if(r.verify==='部分验证'||r.verify==='无法验证'){ tier='watch'; why='检验结果为“'+r.verify+'”'; }
-  else { tier='in'; why='硬门槛全过，证据达标'; }
+  else { tier='in'; why=(tBacked?'实盘数据支撑，':'')+'硬门槛全过，证据达标'+guardNote; }
   if(r.override){ tier=r.override; why='人工调整'; }
   return {tier, why, ev, allUnv};
 }
@@ -676,7 +681,7 @@ async function buildSkill(){
   const c=completeness(); const inR=c.ev.filter(r=>r.tier==='in'); if(!inR.length){ note('还没有采纳的规则，生成不了 Skill。可以在第 5 步手动采纳，或补充资料。','err'); return; }
   S.busy='生成 Skill 中'; S.stop=false; S.ctl=new AbortController(); S.live=''; S.view='skill'; render();
   const persona=liveItems().filter(i=>(i.kind==='画像'||i.kind==='评价'||i.sub[0]==='E') && (i.status==='confirmed'||i.status==='edited'||scoreOf(i).v>=50)).slice(0,60).map(i=>'- ['+i.sub+'] '+i.text).join('\n')||'（无）';
-  const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+'）').join('\n');
+  const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+'）').join('\n');
   const watch=c.ev.filter(r=>r.tier==='watch').map(r=>'- '+r.id+' IF '+r.if+' THEN '+r.then+'（'+r.why+'）').join('\n')||'（无）';
   const cutoff=S.p.files.map(f=>f.ident&&f.ident.end||'').filter(Boolean).sort().pop()||today();
   const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V1，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+
