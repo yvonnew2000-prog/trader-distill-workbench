@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const fs=require('fs'), path=require('path'), os=require('os');
 const PAGE='file://'+path.resolve(__dirname,'../index.html'); const TMP=fs.mkdtempSync(path.join(os.tmpdir(),'wb-'));
-(async()=>{
+(async()=>{ let ok0;
  const px=process.env.HTTPS_PROXY||process.env.https_proxy;
  const b=await chromium.launch({executablePath:'/opt/pw-browsers/chromium-1243/chrome-linux64/chrome', proxy:px?{server:px}:undefined, args:['--ignore-certificate-errors']});
  const ctx=await b.newContext({acceptDownloads:true, ignoreHTTPSErrors:true});
@@ -40,6 +40,12 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html'); const TMP=fs.mkdte
  await pg.click('[data-act=btrun]'); await pg.waitForSelector('svg[aria-label="策略权益与买入持有对比"]',{timeout:20000});
  await pg.screenshot({path:path.join(TMP,'2.png'),fullPage:true});
  const txt=await pg.textContent('#view'); console.log(['全周期','记录期间','记录期外','无法回测 1'].map(k=>k+':'+txt.includes(k)).join(' '));
+ // 风控文档：填建议值 → 保存 → 回测显示已启用
+ ok0=(await pg.textContent('#view')).includes('风控文档：本次未启用'); await pg.click('[data-act=rdsuggest]'); await pg.waitForTimeout(300);
+ await pg.fill('input[name=g_halt_drawdown]','5'); await pg.click('#rdform button[type=submit]'); await pg.waitForTimeout(300);
+ await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);
+ const rtxt=await pg.textContent('#view'); console.log('risk doc:', ok0, rtxt.includes('风控文档已启用'), /停机/.test(rtxt));
+ await pg.screenshot({path:path.join(TMP,'3.png'),fullPage:true});
  // CSV import
  fs.writeFileSync(path.join(TMP,'x.csv'),'date,coin,open,high,low,close\n'+Array.from({length:200},(_,i)=>{const d=new Date(Date.UTC(2025,0,1)+i*864e5).toISOString().slice(0,10); const c=100+10*Math.sin(i/9); return [d,'AAPL',c,c*1.01,c*0.99,c].join(',');}).join('\n'));
  const [fc2]=await Promise.all([pg.waitForEvent('filechooser'), pg.click('[data-act=mktpick]')]); await fc2.setFiles(path.join(TMP,'x.csv')); await pg.waitForTimeout(500);

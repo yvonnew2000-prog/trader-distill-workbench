@@ -18,7 +18,7 @@ async function btLoad(){
   S.bt.cfg=Object.assign(btDefaults(), S.bt.cfg||{}); S.bt.helper=false;
   for(const k of (S.bt.mkts||[])) await mktGet(k);
 }
-async function btSave(){ const {pid, ...rest}=S.bt; const keep=Object.assign({}, rest); if(keep.result){ keep.result=Object.assign({}, keep.result, {curve:btThin(keep.result.curve, 700).map(p=>({t:p.t,eq:Math.round(p.eq*100)/100,bh:Math.round(p.bh*100)/100,px:p.px})), trades:(keep.result.trades||[]).slice(-150).map(t=>Object.assign({},t,{events:((t.events||[]).length>12?[...t.events.slice(0,11),t.events[t.events.length-1]]:(t.events||[])).map(e=>({t:e.t,act:e.act,px:Math.round(e.px*100)/100,qty:+(+e.qty).toPrecision(6),reason:String(e.reason||'').slice(0,140)}))}))}); } try{ await store.set(P.misc(S.pid,'backtest'), keep); }catch(e){ dbFail(e); } }
+async function btSave(){ const {pid, ...rest}=S.bt; const keep=Object.assign({}, rest); if(keep.result){ keep.result=Object.assign({}, keep.result, {curve:btThin(keep.result.curve, 700).map(p=>({t:p.t,eq:Math.round(p.eq*100)/100,bh:Math.round(p.bh*100)/100,px:p.px})), risk_log:(keep.result.risk_log||[]).slice(0,100), trades:(keep.result.trades||[]).slice(-150).map(t=>Object.assign({},t,{events:((t.events||[]).length>12?[...t.events.slice(0,11),t.events[t.events.length-1]]:(t.events||[])).map(e=>({t:e.t,act:e.act,px:Math.round(e.px*100)/100,qty:+(+e.qty).toPrecision(6),reason:String(e.reason||'').slice(0,140)}))}))}); } try{ await store.set(P.misc(S.pid,'backtest'), keep); }catch(e){ dbFail(e); } }
 function btThin(c, n){ if(!c||c.length<=n) return c; const step=Math.ceil(c.length/n); return c.filter((_,i)=>i%step===0||i===c.length-1); }
 function btPrompt(){
   const ev=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,evalRule(r))).filter(r=>r.tier!=='out');
@@ -53,7 +53,7 @@ async function btRun(){
   if(c.use_funding && !(m.f||[]).some(x=>x!=null)) note('这份行情没有资金费率，本次回测不计资金费。','');
   S.busy='正在回测'; S.bt.err=null; render(); await new Promise(r=>setTimeout(r,30));
   try{
-    const r=BT.run(bars, fund, st, {capital:+c.capital, fee:(+c.fee)/100, slippage:(+c.slippage)/100, use_funding:!!c.use_funding, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null});
+    const r=BT.run(bars, fund, st, {capital:+c.capital, fee:(+c.fee)/100, slippage:(+c.slippage)/100, use_funding:!!c.use_funding, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null, risk_doc:rdMerged(coin)});
     r.asset=coin; r.range={start:startMs, end:Math.min(e0, m.t[m.t.length-1]), first_bar:m.t[0]}; r.src=m.src;
     S.bt.strategy=st; S.bt.result=Object.assign(r,{at:Date.now(), cfg:Object.assign({},c), skillV:S.bt.skillV||null}); setStep(6); await btSave();
   }catch(e){ S.bt.err='回测失败：'+(e.message||e); }
@@ -156,6 +156,57 @@ function btTrades(res){
     list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td class="small">'+esc(t.entry_reason||'—')+'</td><td class="small">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
   return legacyNote+opsTable+roundTable;
 }
+
+/* ---------- 风控文档：独立于规则，优先级最高。先全局、后单品种，两层都设时取更严的值 ---------- */
+const RD_G=[['max_leverage','最大杠杆（倍）','x'],['max_positions','最大持仓数','n'],['max_trade','单笔上限（占净值 %）','%'],['daily_loss','单日最大亏损 %','%'],['max_consec_losses','连续亏损次数','n'],['pause_bars','触发后暂停（天）','n'],['halt_drawdown','停机：净值较峰值回撤 %','%'],['halt_loss','停机：净值较初始亏损 %','%']];
+const RD_A=[['max_leverage','最大杠杆（倍）','x'],['max_trade','单笔上限（占净值 %）','%'],['stop_loss','单笔止损 %','%'],['daily_loss','单日最大亏损 %','%']];
+const RD_MISS={skip:'不开新仓，已有持仓照常管理',flat:'平掉持仓，不开新仓',halt:'平仓并停机'};
+const RD_SUGGEST={on:true, global:{max_leverage:2,max_positions:3,max_trade:25,daily_loss:5,max_consec_losses:3,pause_bars:3,halt_drawdown:25,halt_loss:30,missing:'skip'}, assets:{BTC:{max_leverage:1.5,max_trade:20,stop_loss:10}}};
+const rdNum=v=>v==null||v===''||!Number.isFinite(+v)?null:+v;
+function rdGet(){ return S.p.risk||{on:false,global:{missing:'skip'},assets:{}}; }
+/* 合并成引擎用的参数：百分比转小数，同一项两层都有时取更严（更小）的值 */
+function rdMerged(coin){
+  const r=rdGet(); if(!r.on) return null; const g=r.global||{}, a=(r.assets||{})[String(coin||'').toUpperCase()]||{};
+  const both=(k,pct)=>{ const v=[g[k],a[k]].map(rdNum).filter(x=>x!=null); if(!v.length) return null; const m=Math.min(...v); return pct?m/100:m; };
+  return {max_leverage:both('max_leverage'), max_positions:rdNum(g.max_positions), max_trade:both('max_trade',1), stop_loss:rdNum(a.stop_loss)!=null?a.stop_loss/100:null, daily_loss:both('daily_loss',1), max_consec_losses:rdNum(g.max_consec_losses), pause_bars:rdNum(g.pause_bars), halt_drawdown:rdNum(g.halt_drawdown)!=null?g.halt_drawdown/100:null, halt_loss:rdNum(g.halt_loss)!=null?g.halt_loss/100:null, missing:g.missing||'skip'};
+}
+function rdFmt(v,t){ return rdNum(v)==null?'不限':t==='%'?v+'%':t==='x'?v+' 倍':String(v); }
+function riskMd(){
+  const r=rdGet(); if(!r.on) return ''; const g=r.global||{};
+  const lines=['## 风控文档（独立于规则，优先级最高）','','本节由使用者设定，不是从交易员资料里蒸馏出来的。每次决策先检查本节：先全局、后单品种；同一项两层都设了，取更严的值。任何一条触发，都优先于下面的开仓、加仓、平仓规则。','','### 全局风控',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(g[k],t)),'- 数据缺失时：'+RD_MISS[g.missing||'skip'],'','### 单品种风控'];
+  const as=Object.entries(r.assets||{}).filter(([,a])=>RD_A.some(([k])=>rdNum(a[k])!=null));
+  if(!as.length) lines.push('- 未设置，只按全局风控执行'); else as.forEach(([c,a])=>lines.push('- '+c+'：'+RD_A.filter(([k])=>rdNum(a[k])!=null).map(([k,l,t])=>l+' '+rdFmt(a[k],t)).join('；')));
+  lines.push('','### 触发即停机','- 净值较峰值回撤达到 '+rdFmt(g.halt_drawdown,'%')+'，或净值较初始亏损达到 '+rdFmt(g.halt_loss,'%')+(g.missing==='halt'?'，或行情 / 账户数据缺失':'')+'：全部平仓，停止交易，等人工复核后才能恢复。','- 单日亏损超限：当日平仓，暂停开仓 '+rdFmt(g.pause_bars,'n')+' 天；连续亏损达到次数：暂停开仓 '+rdFmt(g.pause_bars,'n')+' 天。','');
+  return lines.join('\n');
+}
+function skillWithRisk(md){ const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
+function riskPanel(){
+  const r=rdGet(), g=r.global||{}, coin=String(S.bt.cfg.asset||'').toUpperCase(), a=(r.assets||{})[coin]||{};
+  const inp=(nm,v,t)=>'<input name="'+nm+'" type="number" step="any" min="0" value="'+esc(rdNum(v)==null?'':v)+'" placeholder="不限" style="width:90px">';
+  const others=Object.entries(r.assets||{}).filter(([c])=>c!==coin&&RD_A.some(([k])=>rdNum((r.assets[c]||{})[k])!=null));
+  return '<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>风控文档 <span class="tag '+(r.on?'hi':'')+'">'+(r.on?'已启用':'未启用')+'</span></h3><p class="small mute">独立于 Skill 规则，优先级最高，由你设定，不从交易员资料里提取。先查全局，再查单品种，同一项两层都设时取更严的值。空着表示不限。启用后回测会先执行这里的限制，生成的 Skill 也会带上这一节。</p></div>'+
+    '<div class="row"><button class="sm" type="button" data-act="rdsuggest">填入建议值</button></div></div>'+
+    '<form id="rdform" style="margin-top:10px"><label class="row small" style="gap:6px"><input type="checkbox" name="on"'+(r.on?' checked':'')+'> 启用风控文档</label>'+
+    '<h3 style="margin-top:10px">全局</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_G.map(([k,l,t])=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('g_'+k,g[k],t)+'</label>').join('')+
+    '<label class="grp small" style="gap:4px"><span class="mute">数据缺失时</span><select name="g_missing">'+Object.entries(RD_MISS).map(([k,l])=>'<option value="'+k+'"'+((g.missing||'skip')===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>'+
+    '<h3 style="margin-top:10px">单品种 · '+esc(coin||'—')+'</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_A.map(([k,l,t])=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('a_'+k,a[k],t)+'</label>').join('')+'</div>'+
+    (others.length?'<p class="small mute" style="margin-top:6px">其他品种已设置：'+others.map(([c,x])=>esc(c)+'（'+RD_A.filter(([k])=>rdNum(x[k])!=null).map(([k,l,t])=>l.replace(/（.*）/,'')+' '+rdFmt(x[k],t)).join('，')+'）').join('；')+'。改上面的“标的”就能编辑对应品种。</p>':'')+
+    '<p class="small mute" style="margin-top:8px">最大持仓数：单标的回测里同时只有一个持仓，填 0 表示不交易；多品种组合时才会起作用。连续亏损按“轮”计算（开仓到清仓算一轮）。单日亏损按日线收盘净值计算，次日开盘执行。</p>'+
+    '<div class="row" style="justify-content:flex-end;margin-top:8px"><button class="sm pri" type="submit">保存风控文档</button></div></form></div>';
+}
+document.addEventListener('submit', async ev=>{ if(ev.target.id!=='rdform') return; ev.preventDefault(); ev.stopImmediatePropagation(); const fd=new FormData(ev.target), coin=String(S.bt.cfg.asset||'').toUpperCase();
+  const r=JSON.parse(JSON.stringify(rdGet())); r.on=!!fd.get('on'); r.global=r.global||{}; r.assets=r.assets||{};
+  RD_G.forEach(([k])=>{ r.global[k]=rdNum(fd.get('g_'+k)); }); r.global.missing=fd.get('g_missing')||'skip';
+  if(coin){ r.assets[coin]={}; RD_A.forEach(([k])=>{ r.assets[coin][k]=rdNum(fd.get('a_'+k)); }); }
+  S.p.risk=r; await saveMeta(); note(r.on?'风控文档已保存并启用。重新运行回测即可看到效果。':'风控文档已保存，未启用。','ok'); render(); }, true);
+
+function rdResult(r){
+  if(!r.risk_doc) return '<p class="small mute" style="margin-top:6px">风控文档：本次未启用。</p>';
+  const d=r.risk_doc, set=[['max_leverage','杠杆 ≤ ',v=>v+' 倍'],['max_trade','单笔 ≤ ',v=>(v*100).toFixed(0)+'%'],['stop_loss','止损 ',v=>(v*100).toFixed(0)+'%'],['daily_loss','单日亏损 ',v=>(v*100).toFixed(0)+'%'],['max_consec_losses','连亏 ',v=>v+' 轮暂停'],['halt_drawdown','回撤停机 ',v=>(v*100).toFixed(0)+'%'],['halt_loss','亏损停机 ',v=>(v*100).toFixed(0)+'%']].filter(([k])=>d[k]!=null).map(([k,l,f])=>l+f(d[k])).join('，');
+  const cnt={}; (r.risk_log||[]).forEach(e=>cnt[e.kind]=(cnt[e.kind]||0)+1);
+  return '<div class="banner" style="margin-top:8px"><b>风控文档已启用</b>（'+esc(set||'只设了数据缺失处理')+'）。触发：'+(Object.keys(cnt).length?Object.entries(cnt).map(([k,n])=>esc(k)+' '+n+' 次').join('，'):'无')+'。'+(r.halted?' <b style="color:var(--lo)">'+isoDay(r.halted.t)+' 停机：'+esc(r.halted.why)+'</b>，之后不再交易。':'')+
+    ((r.risk_log||[]).length?'<details style="margin-top:6px"><summary class="small">风控事件明细</summary><ul class="small">'+r.risk_log.slice(0,100).map(e=>'<li>'+isoDay(e.t)+' · '+esc(e.kind)+' · '+esc(e.note)+'</li>').join('')+'</ul></details>':'')+'</div>';
+}
 function mktPanel(){
   const b=S.bt, list=(b.mkts||[]); const coin=String(b.cfg.asset||'').toUpperCase(); const has=list.includes(coin);
   const rows=list.map(k=>{ const m=mktCache[S.pid+'|'+k]; return '<span class="tag'+(k===coin?' hi':'')+'">'+esc(k)+(m?' · '+m.t.length+' 天 · '+isoDay(m.t[0])+' → '+isoDay(m.t[m.t.length-1])+(m.f&&m.f.some(x=>x!=null)?' · 含资金费':' · 无资金费')+' · '+esc(m.src||''):'')+'</span>'; }).join(' ');
@@ -172,7 +223,7 @@ function vBacktest(){
     '<div class="row" style="gap:12px;align-items:flex-end">'+inp('asset','标的','text',' style="width:90px"')+inp('start','开始','date')+inp('end','结束','date')+inp('is_start','记录期间 · 开始','date')+inp('is_end','记录期间 · 结束','date')+inp('capital','初始资金','number',' style="width:110px" min="100"')+inp('fee','手续费 %','number',' style="width:80px" step="0.005" min="0"')+inp('slippage','滑点 %','number',' style="width:80px" step="0.01" min="0"')+
     '<label class="row small" style="gap:6px"><input type="checkbox" data-bt="use_funding"'+(c.use_funding?' checked':'')+'> 计入资金费</label></div></div>';
   const mapped=(b.mapped.length||b.untrans.length)?'<div class="row" style="gap:16px;align-items:flex-start;margin-top:12px"><div style="flex:1 1 300px"><h3>已翻译 '+b.mapped.length+'</h3><ul class="small">'+b.mapped.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.how)+'</li>').join('')+'</ul></div><div style="flex:1 1 300px"><h3>无法回测 '+b.untrans.length+'</h3><ul class="small">'+b.untrans.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.why)+'</li>').join('')+'</ul></div></div>'+(b.notes?'<p class="small mute" style="margin-top:6px">假设：'+esc(b.notes)+'</p>':''):'';
-  const strat=mktPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text&&!stale?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
+  const strat=mktPanel()+riskPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text&&!stale?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
     (hasSkill?'':'<p class="small" style="color:var(--mid);margin-top:8px">还没有 Skill，先完成第 6 步。</p>')+
     (stale?'<div class="banner err" style="margin-top:10px">当前策略是按 '+(b.skillV?'Skill V'+b.skillV:'旧版 Skill')+' 翻译的，最新是 Skill V'+curV+'。直接运行测的还是旧规则，请先点“重新翻译”。</div>':'')+
     (b.text?'<textarea id="btjson" spellcheck="false" style="width:100%;min-height:260px;margin-top:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px">'+esc(b.text)+'</textarea>':'')+mapped+
@@ -181,13 +232,14 @@ function vBacktest(){
   const r=b.result;
   const res=r?'<div class="panel"><div class="row" style="justify-content:space-between"><h3>结果 · '+(r.skillV?'Skill V'+r.skillV+' · ':'')+esc(r.asset)+' '+isoDay(r.range.start)+' → '+isoDay(r.range.end)+'</h3><span class="small mute">'+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</span></div>'+
     (r.range.start>Date.parse(c.start)+864e5*2?'<p class="small" style="color:var(--mid)">'+esc(r.asset)+' 在 Hyperliquid 的日线从 '+isoDay(r.range.first_bar)+' 开始，扣除 60 天指标预热后从 '+isoDay(r.range.start)+' 起算。</p>':'')+
-    btChart(r)+btMetrics(r)+btTrades(r)+'</div>':'';
+    btChart(r)+btMetrics(r)+rdResult(r)+btTrades(r)+'</div>':'';
   const later='<div class="panel"><h3>第 8–10 步 · Vault 与经营权（未接入）</h3><p class="small mute">创建 Vault、公开或私密经营、定价依赖 R25 / TopNod 的账户与资金接口。</p></div>';
   return (S.busy?busyBox():'')+set+strat+res+later;
 }
 document.addEventListener('change', ev=>{ const el=ev.target.closest&&ev.target.closest('[data-bt]'); if(!el||!S.bt) return; const k=el.dataset.bt; S.bt.cfg[k]=el.type==='checkbox'?el.checked:el.value; if(k==='asset') S.bt.cfg.asset=String(el.value).toUpperCase().trim(); btSave(); });
 document.addEventListener('input', ev=>{ if(ev.target.id==='btjson' && S.bt){ S.bt.text=ev.target.value; clearTimeout(S.btT); S.btT=setTimeout(btSave, 800); } });
 document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act]'); if(!b) return; if(b.dataset.act==='btconvert') btConvert(); if(b.dataset.act==='btrun') btRun();
+  if(b.dataset.act==='rdsuggest'){ const cur=rdGet(), coin=String(S.bt.cfg.asset||'BTC').toUpperCase(); S.p.risk={on:true, global:Object.assign({},RD_SUGGEST.global), assets:Object.assign({}, cur.assets||{}, {[coin]:Object.assign({},RD_SUGGEST.assets.BTC)})}; saveMeta(); note('已填入建议值并启用，可以按需修改后保存。','ok'); render(); }
   if(b.dataset.act==='mktfetch') mktFetch();
   if(b.dataset.act==='mktpick'){ const i=document.createElement('input'); i.type='file'; i.accept='.json,.csv,.tsv,.txt'; i.onchange=()=>{ if(i.files[0]) mktImport(i.files[0]); }; i.click(); }
   if(b.dataset.act==='mkthelper'){ const c=S.bt.cfg; S.dl.save({filename:'hyperliquid-行情拉取器-'+String(c.asset).slice(0,12)+'.html', data:mktHelperHtml(c.asset, isoDay(Date.parse(c.start)), c.end)}).catch(()=>note('下载没有完成，可以改用“复制拉取器代码”。','err')); }

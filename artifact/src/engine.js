@@ -58,7 +58,14 @@ function run(bars, funding, s, cfg){
   const idx=[]; bars.forEach((b,i)=>{ if(b.t>=start&&b.t<=end) idx.push(i); });
   if(idx.length<2) throw new Error('所选区间内 K 线不足');
   const fee=cfg.fee ?? 0.00045, slip=cfg.slippage ?? 0.0005, useF=cfg.use_funding!==false;
-  const risk=s.risk||{}, ex=s.exit||{}, maxLev=+risk.max_leverage||3, dl=risk.deleverage||{}, cdStop=+risk.cooldown_after_stop_bars||0;
+  /* 风控文档（cfg.risk_doc，已合并全局和单品种，取更严的值）独立于策略规则，优先级最高 */
+  const RD=cfg.risk_doc||null, num=v=>v==null||v===''||!Number.isFinite(+v)?null:+v, lo=(...a)=>{ const x=a.map(num).filter(v=>v!=null); return x.length?Math.min(...x):null; };
+  const risk=s.risk||{}, ex=Object.assign({}, s.exit||{}), dl=risk.deleverage||{}, cdStop=+risk.cooldown_after_stop_bars||0;
+  const maxLev=RD&&num(RD.max_leverage)!=null?Math.min(+risk.max_leverage||3, +RD.max_leverage):(+risk.max_leverage||3);
+  if(RD&&num(RD.stop_loss)!=null) ex.stop_loss=lo(ex.stop_loss, RD.stop_loss);
+  const rdTrade=RD?num(RD.max_trade):null, rdDay=RD?num(RD.daily_loss):null, rdConsec=RD?num(RD.max_consec_losses):null, rdPause=RD?Math.max(1,Math.round(num(RD.pause_bars)||1)):1, rdHaltDD=RD?num(RD.halt_drawdown):null, rdHaltLoss=RD?num(RD.halt_loss):null, rdMiss=RD?(RD.missing||'skip'):null, rdNoPos=RD&&num(RD.max_positions)!=null&&+RD.max_positions<1;
+  const used=new Set(); const walkF=b=>{ if(!b) return; if(b.feature) used.add(b.feature); [...(b.all||[]),...(b.any||[])].forEach(walkF); }; ['long','short'].forEach(k=>{ if((s[k]||{}).enabled) walkF(s[k].entry); }); walkF(ex.exit_when);
+  let pauseUntil=-1, halted=null, consec=0, peak=+cfg.capital||10000, prevEq=null; const riskLog=[];
   let cash=+cfg.capital||10000; const cap0=cash;
   const newPos=()=>({side:0,qty:0,avg:0,tranches:0,opened_i:-1,last_add_i:-1,entry_t:0,fees:0,funding:0,realized:0,events:[],so_left:0,so_next_i:-1,so_reason:''});
   let p=newPos(); const trades=[], curve=[]; let pending=[]; let cooldown=-1, dlCool=-1, totFee=0, totFund=0, liquidated=false;
@@ -67,11 +74,12 @@ function run(bars, funding, s, cfg){
   function close(frac, price, reason, i){
     const q=p.qty*frac; const px=fill(-p.side,q,price); const pnl=q*(px-p.avg)*p.side; cash+=pnl; p.realized+=pnl; p.qty-=q;
     p.events.push({t:bars[i].t, act:frac<0.999?'减仓':'平仓', px, qty:q, reason});
-    if(frac>=0.999||p.qty<=1e-12){ trades.push({side:p.side===1?'多':'空', entry_t:p.entry_t, exit_t:bars[i].t, avg_entry:p.avg, exit_px:px, tranches:p.tranches, pnl:p.realized-p.fees-p.funding, fees:p.fees, funding:p.funding, bars:i-p.opened_i, reason, entry_reason:(p.events.find(e=>e.act==='开仓')||{}).reason||'', events:p.events}); p=newPos(); }
+    if(frac>=0.999||p.qty<=1e-12){ consec=(p.realized-p.fees-p.funding)<0?consec+1:0; if(rdConsec&&consec>=rdConsec){ pauseUntil=Math.max(pauseUntil,i+rdPause); riskLog.push({t:bars[i].t, kind:'连续亏损', note:'连续亏损 '+consec+' 轮，暂停开仓 '+rdPause+' 天'}); consec=0; }
+      trades.push({side:p.side===1?'多':'空', entry_t:p.entry_t, exit_t:bars[i].t, avg_entry:p.avg, exit_px:px, tranches:p.tranches, pnl:p.realized-p.fees-p.funding, fees:p.fees, funding:p.funding, bars:i-p.opened_i, reason, entry_reason:(p.events.find(e=>e.act==='开仓')||{}).reason||'', events:p.events}); p=newPos(); }
   }
   function open(side, frac, price, reason, i){
     const eq=equity(price); if(eq<=0) return;
-    const add=Math.min(frac*eq, Math.max(0, maxLev*eq-p.qty*price)); if(add<=eq*0.001) return;
+    let add=Math.min(frac*eq, Math.max(0, maxLev*eq-p.qty*price)); if(rdTrade!=null) add=Math.min(add, rdTrade*eq); if(add<=eq*0.001) return;
     const q=add/price; const px=fill(side,q,price);
     if(p.side===0){ p.side=side; p.opened_i=i; p.entry_t=bars[i].t; }
     p.avg=(p.avg*p.qty+px*q)/(p.qty+q); p.qty+=q; p.tranches++; p.last_add_i=i; p.so_left=0;
@@ -96,6 +104,19 @@ function run(bars, funding, s, cfg){
     if(liquidated||eq<=0) break;
     if(n===idx.length-1) break;
     const f=F[i];
+    /* 风控文档：先于一切策略信号。停机 → 单日亏损 → 数据缺失 */
+    if(RD){
+      peak=Math.max(peak,eq); const dayRet=prevEq>0?eq/prevEq-1:0; prevEq=eq;
+      if(halted){ if(p.side) pending.push(['close',0,1,'风控 · 停机']); continue; }
+      const ddp=eq/peak-1, tot=eq/cap0-1;
+      if((rdHaltDD!=null&&ddp<=-rdHaltDD)||(rdHaltLoss!=null&&tot<=-rdHaltLoss)){ halted={t:b.t, why:rdHaltDD!=null&&ddp<=-rdHaltDD?'净值较峰值回撤 '+(ddp*100).toFixed(1)+'%':'净值较初始亏损 '+(tot*100).toFixed(1)+'%'}; riskLog.push({t:b.t, kind:'停机', note:halted.why}); if(p.side) pending.push(['close',0,1,'风控 · 停机：'+halted.why]); continue; }
+      if(rdDay!=null&&dayRet<=-rdDay){ riskLog.push({t:b.t, kind:'单日亏损', note:'当日 '+(dayRet*100).toFixed(1)+'%，平仓并暂停 '+rdPause+' 天'}); pauseUntil=Math.max(pauseUntil,i+1+rdPause); if(p.side){ pending.push(['close',0,1,'风控 · 单日亏损 '+(dayRet*100).toFixed(1)+'%']); continue; } }
+      const gap=n>0&&b.t-bars[idx[n-1]].t>1.5*DAY, miss=[...used].filter(k=>f[k]==null);
+      if(gap||miss.length){ const why=gap?'行情缺口':'缺少 '+miss.join('、');
+        if(rdMiss==='halt'){ halted={t:b.t, why:'数据缺失：'+why}; riskLog.push({t:b.t, kind:'停机', note:halted.why}); if(p.side) pending.push(['close',0,1,'风控 · 停机：数据缺失']); continue; }
+        if(rdMiss==='flat'&&p.side){ riskLog.push({t:b.t, kind:'数据缺失', note:why+'，平仓'}); pending.push(['close',0,1,'风控 · 数据缺失：'+why]); continue; }
+        if(!riskLog.length||riskLog[riskLog.length-1].kind!=='数据缺失') riskLog.push({t:b.t, kind:'数据缺失', note:why+'，不开新仓'}); pauseUntil=Math.max(pauseUntil,i+1); }
+    }
     if(p.side){
       const held=i-p.opened_i, mh=ex.max_hold_bars;
       if(mh&&held>=mh){ pending.push(['close',0,1,'持仓到期']); continue; }
@@ -109,7 +130,7 @@ function run(bars, funding, s, cfg){
         if((dl.leverage_above&&lev>dl.leverage_above)||(dl.loss_from_avg&&loss<=-Math.abs(dl.loss_from_avg))){ pending.push(['close',0,1-(+(dl.reduce_to??0.5)),'降杠杆']); dlCool=i+(+dl.cooldown_bars||3); continue; }
       }
     }
-    if(i<cooldown) continue;
+    if(i<cooldown||i<pauseUntil||halted||rdNoPos) continue;
     for(const [side,key] of [[1,'long'],[-1,'short']]){
       const x=s[key]||{}; if(!x.enabled||!(p.side===0||p.side===side)) continue;
       if(p.side===side&&(p.tranches>=(+x.tranches||1)||i-p.last_add_i<(+x.tranche_gap_bars||1))) continue;
@@ -118,7 +139,7 @@ function run(bars, funding, s, cfg){
   }
   if(p.side&&curve.length){ const last=idx[Math.min(curve.length,idx.length)-1]; close(1,bars[last].c,'回测结束',last); curve[curve.length-1].eq=cash; }
   const bh0=bars[idx[0]].o; curve.forEach(pt=>pt.bh=cap0*pt.px/bh0);
-  const res={curve, trades, liquidated, metrics:{full:metrics([curve],trades,totFee,totFund)}};
+  const res={curve, trades, liquidated, risk_log:riskLog, halted, risk_doc:RD, metrics:{full:metrics([curve],trades,totFee,totFund)}};
   const is=cfg.is_start, ie=cfg.is_end;
   if(is&&ie){
     const ins=curve.filter(pt=>pt.t>=is&&pt.t<=ie), before=curve.filter(pt=>pt.t<is), after=curve.filter(pt=>pt.t>ie);
