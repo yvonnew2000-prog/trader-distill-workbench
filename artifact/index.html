@@ -969,7 +969,7 @@ async function btLoad(){
   S.bt.cfg=Object.assign(btDefaults(), S.bt.cfg||{}); S.bt.helper=false;
   for(const k of (S.bt.mkts||[])) await mktGet(k);
 }
-async function btSave(){ const {pid, ...rest}=S.bt; const keep=Object.assign({}, rest); if(keep.result){ keep.result=Object.assign({}, keep.result, {curve:btThin(keep.result.curve, 700).map(p=>({t:p.t,eq:Math.round(p.eq*100)/100,bh:Math.round(p.bh*100)/100,px:p.px})), trades:(keep.result.trades||[]).slice(-200).map(({events,...t})=>t)}); } try{ await store.set(P.misc(S.pid,'backtest'), keep); }catch(e){ dbFail(e); } }
+async function btSave(){ const {pid, ...rest}=S.bt; const keep=Object.assign({}, rest); if(keep.result){ keep.result=Object.assign({}, keep.result, {curve:btThin(keep.result.curve, 700).map(p=>({t:p.t,eq:Math.round(p.eq*100)/100,bh:Math.round(p.bh*100)/100,px:p.px})), trades:(keep.result.trades||[]).slice(-150).map(t=>Object.assign({},t,{events:((t.events||[]).length>12?[...t.events.slice(0,11),t.events[t.events.length-1]]:(t.events||[])).map(e=>({t:e.t,act:e.act,px:Math.round(e.px*100)/100,qty:+(+e.qty).toPrecision(6),reason:String(e.reason||'').slice(0,140)}))}))}); } try{ await store.set(P.misc(S.pid,'backtest'), keep); }catch(e){ dbFail(e); } }
 function btThin(c, n){ if(!c||c.length<=n) return c; const step=Math.ceil(c.length/n); return c.filter((_,i)=>i%step===0||i===c.length-1); }
 function btPrompt(){
   const ev=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,evalRule(r))).filter(r=>r.tier!=='out');
@@ -1093,9 +1093,17 @@ function btMetrics(res){
 }
 function btTrades(res){
   const ts=res.trades||[]; if(!ts.length) return '<p class="mute small" style="margin-top:10px">区间内没有触发任何交易。可以放宽开仓条件后再试。</p>';
+  /* 每一次开仓、加仓、减仓、平仓单独一行，按时间顺序 */
+  const ops=[]; ts.forEach((t,k)=>{ const ev=t.events&&t.events.length?t.events:[{t:t.entry_t,act:'开仓',px:t.avg_entry,qty:null,reason:t.entry_reason||''},{t:t.exit_t,act:'平仓',px:t.exit_px,qty:null,reason:t.reason}];
+    ev.forEach((e,n)=>ops.push({round:k+1, side:t.side, t:e.t, act:e.act, px:e.px, usd:e.qty!=null?e.qty*e.px:null, reason:e.reason, pnl:n===ev.length-1&&/平仓/.test(e.act)?t.pnl:null})); });
+  const shown=ops.slice(-300);
+  const actColor=a=>/开仓|加仓/.test(a)?'var(--hi)':'var(--lo)';
+  const opsTable='<details open style="margin-top:12px"><summary>操作明细（'+ops.length+' 次操作，共 '+ts.length+' 轮'+(ops.length>300?'，显示最近 300 次':'')+'）</summary><p class="small mute" style="margin:6px 0">按时间顺序列出每一次开仓、加仓、减仓、平仓。“轮”指从开仓到清仓的完整一次持仓，本轮盈亏写在清仓那一行。</p><div class="scroll"><table><thead><tr><th>日期</th><th class="num">轮</th><th>操作</th><th>方向</th><th class="num">成交价</th><th class="num">金额(USD)</th><th>原因</th><th class="num">本轮盈亏</th></tr></thead><tbody>'+
+    shown.map(o=>'<tr><td class="num">'+isoDay(o.t)+'</td><td class="num">'+o.round+'</td><td style="color:'+actColor(o.act)+'">'+esc(o.act.replace(/^加仓(\d+)$/,'加仓（第 $1 批）'))+'</td><td>'+esc(o.side)+'</td><td class="num">'+(+o.px).toPrecision(6)+'</td><td class="num">'+(o.usd!=null?fmtN(Math.round(o.usd)):'—')+'</td><td class="small">'+esc(o.reason||'')+'</td><td class="num"'+(o.pnl!=null?' style="color:'+(o.pnl>0?'var(--hi)':'var(--lo)')+'"':'')+'>'+(o.pnl!=null?fmtN(Math.round(o.pnl)):'')+'</td></tr>').join('')+'</tbody></table></div></details>';
   const list=ts.slice(-60).reverse();
-  return '<details style="margin-top:12px"><summary>逐笔交易（'+ts.length+' 笔'+(ts.length>60?'，显示最近 60 笔':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>平仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">平仓价</th><th class="num">盈亏</th><th>开仓原因</th><th>平仓原因</th></tr></thead><tbody>'+
-    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td class="small">'+esc(t.entry_reason||'—')+(t.tranches>1?'<div class="mute">另加仓 '+(t.tranches-1)+' 次</div>':'')+'</td><td class="small">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
+  const roundTable='<details style="margin-top:8px"><summary>按轮汇总（'+ts.length+' 轮'+(ts.length>60?'，显示最近 60 轮':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>清仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">清仓价</th><th class="num">盈亏</th><th>开仓原因</th><th>清仓原因</th></tr></thead><tbody>'+
+    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td class="small">'+esc(t.entry_reason||'—')+'</td><td class="small">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
+  return opsTable+roundTable;
 }
 function mktPanel(){
   const b=S.bt, list=(b.mkts||[]); const coin=String(b.cfg.asset||'').toUpperCase(); const has=list.includes(coin);
