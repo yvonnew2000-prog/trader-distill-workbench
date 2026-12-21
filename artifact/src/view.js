@@ -53,7 +53,11 @@ async function btRun(){
   if(c.use_funding && !(m.f||[]).some(x=>x!=null)) note('这份行情没有资金费率，本次回测不计资金费。','');
   S.busy='正在回测'; S.bt.err=null; render(); await new Promise(r=>setTimeout(r,30));
   try{
-    const r=BT.run(bars, fund, st, {capital:+c.capital, fee:(+c.fee)/100, slippage:(+c.slippage)/100, use_funding:!!c.use_funding, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null, risk_doc:rdMerged(coin)});
+    const prod=prodGet(), fr=PRODUCT.feeRate(prod), spot=prod.kind==='spot', st2=PRODUCT.constrain(st, prod);
+    const base={capital:+c.capital, slippage:(+c.slippage)/100, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null, risk_doc:rdMerged(coin)};
+    const r=BT.run(bars, fund, st2, Object.assign({}, base, {fee:fr.rate/100, use_funding:!spot&&!!c.use_funding}));
+    const gross=BT.run(bars, fund, st2, Object.assign({}, base, {fee:0, use_funding:false}));
+    r.product=prodSummary(prod, fr, r, gross, base);
     r.asset=coin; r.range={start:startMs, end:Math.min(e0, m.t[m.t.length-1]), first_bar:m.t[0]}; r.src=m.src;
     S.bt.strategy=st; S.bt.result=Object.assign(r,{at:Date.now(), cfg:Object.assign({},c), skillV:S.bt.skillV||null}); setStep(6); await btSave();
   }catch(e){ S.bt.err='回测失败：'+(e.message||e); }
@@ -200,6 +204,56 @@ document.addEventListener('submit', async ev=>{ if(ev.target.id!=='rdform') retu
   if(coin){ r.assets[coin]={}; RD_A.forEach(([k])=>{ r.assets[coin][k]=rdNum(fd.get('a_'+k)); }); }
   S.p.risk=r; await saveMeta(); note(r.on?'风控文档已保存并启用。重新运行回测即可看到效果。':'风控文档已保存，未启用。','ok'); render(); }, true);
 
+/* ---------- 产品：平台 × 用户级别 × 产品类型 ---------- */
+function prodGet(){ const c=S.bt.cfg; if(c.product) return Object.assign(PRODUCT.defaults(), c.product);
+  /* 旧设置只有一个“手续费 %”：等于默认 0.045 时就是 Hyperliquid 永续 Tier 0 吃单；否则按自定义费率处理，保证结果不变 */
+  return Object.assign(PRODUCT.defaults(), (+c.fee===0.045||c.fee==null)?{}:{platform:'custom', custom_fee:+c.fee}); }
+function prodSeg(curve, base){ const is=base.is_start, ie=base.is_end, out={full:BT.metrics([curve],[])};
+  if(is&&ie){ const ins=curve.filter(pt=>pt.t>=is&&pt.t<=ie), segs=[curve.filter(pt=>pt.t<is), curve.filter(pt=>pt.t>ie)].filter(x=>x.length>1); if(ins.length>1) out.in_sample=BT.metrics([ins],[]); if(segs.length) out.out_sample=BT.metrics(segs,[]); }
+  return out; }
+function prodSummary(prod, fr, r, gross, base){
+  const cap0=base.capital, pf=PRODUCT.apply(r.curve, prod, cap0), netM=prodSeg(pf.curve, base), grossM=prodSeg(gross.curve, base);
+  const gEnd=gross.curve[gross.curve.length-1].eq, nEnd=pf.curve[pf.curve.length-1].eq, fees=r.metrics.full.fees||0, fund=r.metrics.full.funding||0;
+  const ret=m=>({ret:m.total_return, cagr:m.cagr, mdd:m.max_drawdown});
+  return {label:PRODUCT.label(prod), fee_note:fr.note, rate:fr.rate, kind:prod.kind, gross_pnl:gEnd-cap0, fees, funding:fund, mgmt:pf.mgmt, perf:pf.perf, net_pnl:nEnd-cap0, other:(nEnd-cap0)-((gEnd-cap0)-fees-fund-pf.mgmt-pf.perf),
+    gross:Object.fromEntries(Object.entries(grossM).map(([k,m])=>[k,ret(m)])), net:Object.fromEntries(Object.entries(netM).map(([k,m])=>[k,ret(m)])), prod:Object.assign({},prod)}; }
+function prodResult(r){
+  const p=r.product; if(!p) return '';
+  const cols=[['full','全周期'],['in_sample','记录期间'],['out_sample','记录期外']].filter(([k])=>p.net[k]&&p.gross[k]);
+  const money=v=>(v<0?'-':'')+fmtN(Math.abs(Math.round(v))), neg=v=>v?money(-v):'0';
+  const rows=[['费前收益（不扣手续费和资金费）',money(p.gross_pnl)],['交易手续费（综合费率 '+p.rate.toFixed(4)+'%/笔）',neg(p.fees)],['资金费'+(p.kind==='spot'?'（现货没有）':''),neg(p.funding)]];
+  if(p.kind==='vault') rows.push(['Vault 管理人利润分成 10%',neg(p.perf)]);
+  if(p.kind==='fund'){ rows.push(['管理费（年化 '+p.prod.mgmt+'%）',neg(p.mgmt)]); rows.push(['业绩提成（高水位之上 '+p.prod.perf+'%）',neg(p.perf)]); }
+  if(Math.abs(p.other)>=1) rows.push(['路径差异（扣费后本金变小，后续仓位和风控触发时点随之变化）',money(p.other)]);
+  rows.push(['<b>用户到手（费后收益）</b>','<b>'+money(p.net_pnl)+'</b>']);
+  return '<div class="panel" style="margin-top:10px;background:var(--panel2)"><h3>费后收益 · '+esc(p.label)+'</h3><p class="small mute">'+esc(p.fee_note)+'。</p>'+
+    '<div class="row" style="gap:16px;align-items:flex-start;margin-top:8px"><div style="flex:1 1 320px"><table><tbody>'+rows.map(([l,v])=>'<tr><td>'+l+'</td><td class="num">'+v+'</td></tr>').join('')+'</tbody></table></div>'+
+    '<div style="flex:1 1 320px"><table><thead><tr><th></th>'+cols.map(([,l])=>'<th class="num">'+l+'</th>').join('')+'</tr></thead><tbody>'+
+    [['费前收益率','gross','ret'],['费后收益率','net','ret'],['费后年化','net','cagr'],['费后最大回撤','net','mdd']].map(([l,g,k])=>'<tr><td>'+l+'</td>'+cols.map(([c])=>{ const v=p[g][c][k]; return '<td class="num" style="color:'+(k==='mdd'?'inherit':v>0?'var(--hi)':v<0?'var(--lo)':'inherit')+'">'+pct(v)+'</td>'; }).join('')+'</tr>').join('')+'</tbody></table></div></div>'+
+    '<p class="small mute" style="margin-top:6px">费前 = 同一策略在零手续费、不计资金费下的结果（滑点照算）。上面的主表和曲线是扣了手续费和资金费、未扣产品费的结果。</p></div>';
+}
+function prodPanel(){
+  const p=prodGet(), fr=PRODUCT.feeRate(p);
+  const sel=(nm,opts,v)=>'<select name="'+nm+'">'+opts.map(([k,l])=>'<option value="'+esc(k)+'"'+(String(v)===String(k)?' selected':'')+'>'+esc(l)+'</option>').join('')+'</select>';
+  const g=(l,h)=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+h+'</label>';
+  const lv=PRODUCT.levels(p);
+  return '<div class="panel"><h3>产品</h3><p class="small mute">在什么平台、以什么级别的用户、开什么产品。决定回测用的手续费率、是否有资金费、能不能做空加杠杆，以及要扣的产品费，结果里会给出用户到手的费后收益。</p>'+
+    '<form id="prodform" class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end;margin-top:10px">'+
+    g('平台',sel('platform',Object.entries(PRODUCT.PLATFORMS),p.platform))+
+    g('产品',sel('kind',Object.entries(PRODUCT.KINDS).filter(([k])=>!(k==='vault'&&p.platform!=='hl')),p.kind))+
+    (lv.length?g('用户级别',sel('tier',lv,p.tier)):g('每笔费率 %','<input name="custom_fee" type="number" step="0.001" min="0" value="'+esc(p.custom_fee)+'" style="width:90px">'))+
+    (p.platform==='hl'?g('HYPE 质押',sel('stake',Object.entries(PRODUCT.HL_STAKE).map(([k,[l]])=>[k,l]),p.stake)):'')+
+    (p.platform==='bn'&&p.kind!=='spot'?'<label class="row small" style="gap:6px"><input type="checkbox" name="bnb"'+(p.bnb?' checked':'')+'> BNB 抵扣</label>':'')+
+    (p.platform!=='custom'?g('挂单（maker）占比 %','<input name="maker_pct" type="number" min="0" max="100" step="5" value="'+esc(p.maker_pct)+'" style="width:80px">'):'')+
+    (p.kind==='fund'?g('年化管理费 %','<input name="mgmt" type="number" min="0" step="0.5" value="'+esc(p.mgmt)+'" style="width:80px">')+g('业绩提成 %','<input name="perf" type="number" min="0" step="1" value="'+esc(p.perf)+'" style="width:80px">'):'')+
+    '</form><p class="small" style="margin-top:8px">当前综合费率 <b>'+fr.rate.toFixed(4)+'%</b> / 笔（吃单 '+fr.taker.toFixed(4)+'%，挂单 '+fr.maker.toFixed(4)+'%）· '+esc(fr.note)+(p.kind==='spot'?' · 现货：只做多，杠杆上限 1 倍，不计资金费':'')+(p.kind==='vault'?' · Vault 用管理人账户的费率，期末对盈利收 10% 分成':'')+'</p>'+
+    '<p class="small mute">费率来源：Hyperliquid 官方文档（交易费率、Vault 分成），币安 U 本位合约和现货 VIP 费率（2026-12 查询）。平台调整费率后请以官网为准，或改用“自定义”。</p></div>';
+}
+document.addEventListener('change', ev=>{ const f=ev.target.closest&&ev.target.closest('#prodform'); if(!f||!S.bt) return; ev.stopImmediatePropagation(); const fd=new FormData(f), cur=prodGet();
+  const p=Object.assign({}, cur, {platform:fd.get('platform')||cur.platform, kind:fd.get('kind')||cur.kind});
+  if(p.platform!==cur.platform){ p.tier=0; if(p.kind==='vault'&&p.platform!=='hl') p.kind='perp'; }
+  else { ['tier','maker_pct','mgmt','perf','custom_fee'].forEach(k=>{ if(fd.has(k)) p[k]=+fd.get(k); }); if(fd.has('stake')) p.stake=fd.get('stake'); p.bnb=!!fd.get('bnb'); }
+  S.bt.cfg.product=p; btSave(); render(); }, true);
 function rdResult(r){
   if(!r.risk_doc) return '<p class="small mute" style="margin-top:6px">风控文档：本次未启用。</p>';
   const d=r.risk_doc, set=[['max_leverage','杠杆 ≤ ',v=>v+' 倍'],['max_trade','单笔 ≤ ',v=>(v*100).toFixed(0)+'%'],['stop_loss','止损 ',v=>(v*100).toFixed(0)+'%'],['daily_loss','单日亏损 ',v=>(v*100).toFixed(0)+'%'],['max_consec_losses','连亏 ',v=>v+' 轮暂停'],['halt_drawdown','回撤停机 ',v=>(v*100).toFixed(0)+'%'],['halt_loss','亏损停机 ',v=>(v*100).toFixed(0)+'%']].filter(([k])=>d[k]!=null).map(([k,l,f])=>l+f(d[k])).join('，');
@@ -220,10 +274,10 @@ function vBacktest(){
   const b=S.bt, c=b.cfg, hasSkill=S.skills.length>0; const curV=hasSkill?S.skills[S.skills.length-1].v:null; const stale=!!(b.text&&hasSkill&&b.skillV!==curV);
   const inp=(k,l,type,extra)=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input data-bt="'+k+'" type="'+(type||'text')+'" value="'+esc(c[k])+'"'+(extra||'')+'></label>';
   const set='<div class="panel"><h2>第 7 步 · 回测</h2><p class="small mute" style="margin:6px 0 12px">回测在你的浏览器里运行，用下面导入的日线行情和资金费率。信号按日线收盘计算、次日开盘成交；止损先于止盈判定；包含手续费、滑点和每日资金费。“记录期间”默认取导入地址的成交覆盖时段，用来对比交易员实际操作期和其他时期的表现。</p>'+
-    '<div class="row" style="gap:12px;align-items:flex-end">'+inp('asset','标的','text',' style="width:90px"')+inp('start','开始','date')+inp('end','结束','date')+inp('is_start','记录期间 · 开始','date')+inp('is_end','记录期间 · 结束','date')+inp('capital','初始资金','number',' style="width:110px" min="100"')+inp('fee','手续费 %','number',' style="width:80px" step="0.005" min="0"')+inp('slippage','滑点 %','number',' style="width:80px" step="0.01" min="0"')+
+    '<div class="row" style="gap:12px;align-items:flex-end">'+inp('asset','标的','text',' style="width:90px"')+inp('start','开始','date')+inp('end','结束','date')+inp('is_start','记录期间 · 开始','date')+inp('is_end','记录期间 · 结束','date')+inp('capital','初始资金','number',' style="width:110px" min="100"')+inp('slippage','滑点 %','number',' style="width:80px" step="0.01" min="0"')+
     '<label class="row small" style="gap:6px"><input type="checkbox" data-bt="use_funding"'+(c.use_funding?' checked':'')+'> 计入资金费</label></div></div>';
   const mapped=(b.mapped.length||b.untrans.length)?'<div class="row" style="gap:16px;align-items:flex-start;margin-top:12px"><div style="flex:1 1 300px"><h3>已翻译 '+b.mapped.length+'</h3><ul class="small">'+b.mapped.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.how)+'</li>').join('')+'</ul></div><div style="flex:1 1 300px"><h3>无法回测 '+b.untrans.length+'</h3><ul class="small">'+b.untrans.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.why)+'</li>').join('')+'</ul></div></div>'+(b.notes?'<p class="small mute" style="margin-top:6px">假设：'+esc(b.notes)+'</p>':''):'';
-  const strat=mktPanel()+riskPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text&&!stale?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
+  const strat=mktPanel()+prodPanel()+riskPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text&&!stale?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
     (hasSkill?'':'<p class="small" style="color:var(--mid);margin-top:8px">还没有 Skill，先完成第 6 步。</p>')+
     (stale?'<div class="banner err" style="margin-top:10px">当前策略是按 '+(b.skillV?'Skill V'+b.skillV:'旧版 Skill')+' 翻译的，最新是 Skill V'+curV+'。直接运行测的还是旧规则，请先点“重新翻译”。</div>':'')+
     (b.text?'<textarea id="btjson" spellcheck="false" style="width:100%;min-height:260px;margin-top:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px">'+esc(b.text)+'</textarea>':'')+mapped+
@@ -232,7 +286,7 @@ function vBacktest(){
   const r=b.result;
   const res=r?'<div class="panel"><div class="row" style="justify-content:space-between"><h3>结果 · '+(r.skillV?'Skill V'+r.skillV+' · ':'')+esc(r.asset)+' '+isoDay(r.range.start)+' → '+isoDay(r.range.end)+'</h3><span class="small mute">'+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</span></div>'+
     (r.range.start>Date.parse(c.start)+864e5*2?'<p class="small" style="color:var(--mid)">'+esc(r.asset)+' 在 Hyperliquid 的日线从 '+isoDay(r.range.first_bar)+' 开始，扣除 60 天指标预热后从 '+isoDay(r.range.start)+' 起算。</p>':'')+
-    btChart(r)+btMetrics(r)+rdResult(r)+btTrades(r)+'</div>':'';
+    btChart(r)+btMetrics(r)+prodResult(r)+rdResult(r)+btTrades(r)+'</div>':'';
   const later='<div class="panel"><h3>第 8–10 步 · Vault 与经营权（未接入）</h3><p class="small mute">创建 Vault、公开或私密经营、定价依赖 R25 / TopNod 的账户与资金接口。</p></div>';
   return (S.busy?busyBox():'')+set+strat+res+later;
 }

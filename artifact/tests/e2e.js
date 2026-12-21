@@ -45,6 +45,10 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html'); const TMP=fs.mkdte
  await pg.fill('input[name=g_halt_drawdown]','5'); await pg.click('#rdform button[type=submit]'); await pg.waitForTimeout(300);
  await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);
  const rtxt=await pg.textContent('#view'); console.log('risk doc:', ok0, rtxt.includes('风控文档已启用'), /停机/.test(rtxt));
+ await pg.selectOption('#prodform select[name=platform]','bn'); await pg.waitForTimeout(300);
+ await pg.selectOption('#prodform select[name=tier]','3'); await pg.waitForTimeout(300);
+ await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);
+ const ptxt=await pg.textContent('#view'); console.log('product:', ptxt.includes('费后收益 · 币安'), ptxt.includes('用户到手'), ptxt.includes('VIP 3'));
  await pg.screenshot({path:path.join(TMP,'3.png'),fullPage:true});
  // CSV import
  fs.writeFileSync(path.join(TMP,'x.csv'),'date,coin,open,high,low,close\n'+Array.from({length:200},(_,i)=>{const d=new Date(Date.UTC(2025,0,1)+i*864e5).toISOString().slice(0,10); const c=100+10*Math.sin(i/9); return [d,'AAPL',c,c*1.01,c*0.99,c].join(',');}).join('\n'));
