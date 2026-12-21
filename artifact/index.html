@@ -439,7 +439,7 @@ const SUBS = [
   {id:'E2',c:'E',name:'学习信息',hint:'在学 / 学过什么'},
   {id:'E3',c:'E',name:'他人评价',hint:'优点、缺点、盲点'}
 ];
-const SUBNAME = id => id==='U' ? '不确定分类' : ((SUBS.find(s=>s.id===id)||{}).name || id || '—');
+const SUBNAME = id => id==='U' ? '自动分类' : ((SUBS.find(s=>s.id===id)||{}).name || id || '—');
 const SUBLIST = SUBS.map(s=>s.id+' '+s.name).join(' / ');
 const TEXT_EXT = ['txt','md','csv','tsv','json','log','html','htm','xml','srt','vtt'];
 const IMG_EXT = ['png','jpg','jpeg','webp','gif'];
@@ -926,10 +926,12 @@ function vUpload(){
   const upBox=id=>{ const u=S.up; if(!u||u.sub!==id) return ''; const pct=u.total?Math.round(u.done/u.total*100):0; return '<div class="upst" role="status" aria-live="polite"><div class="row" style="gap:8px"><span class="spin" aria-hidden="true"></span><b class="small">'+esc(u.label)+'…</b></div>'+u.names.slice(0,4).map(n=>'<div class="file"><span>'+esc(n)+'</span><span class="tag acc">处理中</span></div>').join('')+(u.names.length>4?'<div class="small mute">等 '+u.names.length+' 个文件</div>':'')+'<div class="bar" style="margin-top:6px"><i style="width:'+Math.max(6,pct)+'%"></i></div></div>'; };
   const card=s=>{ const fs=p.files.filter(f=>f.sub===s.id); const busy=S.up&&S.up.sub===s.id; return '<div class="card'+(busy?' drag':'')+'" data-drop="'+s.id+'"><div class="hd"><div><h3>'+s.id+' '+esc(s.name)+'</h3><p class="small mute">'+esc(s.hint)+'</p></div><span class="n">'+fs.length+'</span></div>'+fs.map(fileRow).join('')+upBox(s.id)+'<div class="row"><button class="sm" data-act="pick" data-sub="'+s.id+'"'+(S.up?' disabled':'')+'>'+(busy?'上传中…':'＋ 上传文件')+'</button><button class="sm ghost" data-act="paste" data-sub="'+s.id+'"'+(S.up?' disabled':'')+'>粘贴文本</button></div></div>'; };
   const grps=Object.keys(CATS).map(c=>'<div class="grp"><div class="row"><h3>'+c+' · '+esc(CATS[c][0])+'</h3><span class="small mute">'+esc(CATS[c][1])+'</span></div><div class="grid">'+byCat[c].map(card).join('')+'</div></div>').join('');
-  const unsure=card({id:'U',name:'不确定分类',hint:'不知道放哪类就丢这里，第 3 步自动归类'});
+  const unsure=card({id:'U',name:'直接上传，自动分类',hint:'所有资料都可以直接放这里：聊天记录、文章、交易记录、截图都行，第 3 步由 Claude 自动判断类别，你可以在那里改'}).replace('<h3>U ','<h3>');
+  const manual=p.files.some(f=>f.sub!=='U');
   const n=p.files.length, nNew=p.files.filter(f=>f.status==='new').length;
-  return busyBox()+'<div class="panel"><div class="row" style="justify-content:space-between;margin-bottom:14px"><div><h2>第 1–2 步 · 按类别上传 '+esc(p.name)+' 的资料</h2><p class="mute small">支持 .txt .md .csv .json .html（微信 / Telegram / Discord 导出）、.docx、.pdf、.xlsx，以及聊天 / 交易截图（由 Claude 识别文字）。可以拖文件到卡片上。</p></div><span class="tag acc">已上传 '+n+' 份</span></div>'+
-    hlPanel()+'<div class="grp" style="margin-top:18px"><div class="grid">'+unsure+'</div></div>'+grps+
+  return busyBox()+'<div class="panel"><div class="row" style="justify-content:space-between;margin-bottom:14px"><div><h2>第 1–2 步 · 上传 '+esc(p.name)+' 的资料</h2><p class="mute small">支持 .txt .md .csv .json .html（微信 / Telegram / Discord 导出）、.docx、.pdf、.xlsx，以及聊天 / 交易截图（由 Claude 识别文字）。可以拖文件到卡片上。</p></div><span class="tag acc">已上传 '+n+' 份</span></div>'+
+    hlPanel()+'<div class="grp" style="margin-top:18px"><div class="grid" style="grid-template-columns:1fr">'+unsure+'</div></div>'+
+    '<details style="margin-top:14px"'+(manual?' open':'')+'><summary class="small">已经知道资料属于哪一类？可以手动指定（可选，不指定也没关系）</summary>'+grps+'</details>'+
     '<div class="row" style="margin-top:20px;justify-content:space-between"><p class="small mute">进度自动保存，可以随时离开，下次从这里继续。</p><div class="row">'+(p.step>=2?'<button data-act="go" data-v="ident">查看识别结果</button>':'')+'<button class="pri" data-act="finish"'+(n&&!S.busy&&!S.up?'':' disabled')+'>上传完毕，开始分析'+(nNew&&p.step>=2?'（新增 '+nNew+' 份）':'')+'</button></div></div></div>';
 }
 function vIdent(){
