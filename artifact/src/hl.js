@@ -65,7 +65,7 @@ const HL = {
     L.push('');
     const show = eps.length>400 ? eps.slice().sort((a,b)=>Math.abs(b.pnl)+b.maxNtl/50-Math.abs(a.pnl)-a.maxNtl/50).slice(0,400).sort((a,b)=>a.open-b.open) : eps;
     L.push('## 交易段（同一币种从开仓到仓位归零为一段'+(show.length<eps.length?'；共 '+eps.length+' 段，按盈亏和规模取前 400 段':'')+'）');
-    L.push('开仓时间 | 平仓时间 | 币种 | 方向 | 持有小时 | 加仓次数 | 最大持仓 | 最大名义(USD) | 开仓均价 | 平仓均价 | 盈亏(USD) | 手续费');
+    L.push('开仓时间 | 平仓时间 | 币种 | 方向 | 持有小时 | 加仓次数 | 最大持仓 | 最大名义(USD) | 开仓均价 | 平仓均价 | 已实现盈亏(USD，未平仓段只含已减仓部分，不含浮盈亏) | 手续费');
     show.forEach(e=>L.push([d(e.open), e.close?d(e.close):'未平仓', e.coin, e.dir, hrs(e).toFixed(1), e.adds, +e.maxSz.toPrecision(5), fm(e.maxNtl), e.inQty?+(e.inVal/e.inQty).toPrecision(6):'-', e.outQty?+(e.outVal/e.outQty).toPrecision(6):'-', fm(e.pnl), fm(e.fee)].join(' | ')));
     const mk=x.market||{}; const pct=v=>v==null||!isFinite(v)?'-':(v>=0?'+':'')+(v*100).toFixed(1)+'%';
     const before=(arr,t)=>{ let lo=0,hi=arr.length-1,ans=-1; while(lo<=hi){ const m=(lo+hi)>>1; if(arr[m][0]<=t){ ans=m; lo=m+1; } else hi=m-1; } return ans; };
