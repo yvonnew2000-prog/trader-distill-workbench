@@ -48,6 +48,7 @@ function validate(s){
   for(const side of ['long','short']){ const x=s[side]||{}; if(!x.enabled) continue; const blk=x.entry||{}; const cs=[...(blk.all||[]),...(blk.any||[])];
     if(!cs.length) errs.push(side+'：没有开仓条件');
     walk([...cs,...(ew.all||[]),...(ew.any||[])]); }
+  const so=(s.exit||{}).scale_out; if(so&&!(+so.steps>=1)) errs.push('scale_out.steps 需为 ≥1 的整数');
   if(!['long','short'].some(k=>(s[k]||{}).enabled)) errs.push('多空都没有启用');
   return [...new Set(errs)];
 }
@@ -59,7 +60,7 @@ function run(bars, funding, s, cfg){
   const fee=cfg.fee ?? 0.00045, slip=cfg.slippage ?? 0.0005, useF=cfg.use_funding!==false;
   const risk=s.risk||{}, ex=s.exit||{}, maxLev=+risk.max_leverage||3, dl=risk.deleverage||{}, cdStop=+risk.cooldown_after_stop_bars||0;
   let cash=+cfg.capital||10000; const cap0=cash;
-  const newPos=()=>({side:0,qty:0,avg:0,tranches:0,opened_i:-1,last_add_i:-1,entry_t:0,fees:0,funding:0,realized:0,events:[]});
+  const newPos=()=>({side:0,qty:0,avg:0,tranches:0,opened_i:-1,last_add_i:-1,entry_t:0,fees:0,funding:0,realized:0,events:[],so_left:0,so_next_i:-1,so_reason:''});
   let p=newPos(); const trades=[], curve=[]; let pending=[]; let cooldown=-1, dlCool=-1, totFee=0, totFund=0, liquidated=false;
   const equity=px=>cash+(p.side?p.qty*(px-p.avg)*p.side:0);
   const fill=(side,qty,price)=>{ const px=price*(1+slip*side); const f=qty*px*fee; cash-=f; totFee+=f; p.fees+=f; return px; };
@@ -73,7 +74,7 @@ function run(bars, funding, s, cfg){
     const add=Math.min(frac*eq, Math.max(0, maxLev*eq-p.qty*price)); if(add<=eq*0.001) return;
     const q=add/price; const px=fill(side,q,price);
     if(p.side===0){ p.side=side; p.opened_i=i; p.entry_t=bars[i].t; }
-    p.avg=(p.avg*p.qty+px*q)/(p.qty+q); p.qty+=q; p.tranches++; p.last_add_i=i;
+    p.avg=(p.avg*p.qty+px*q)/(p.qty+q); p.qty+=q; p.tranches++; p.last_add_i=i; p.so_left=0;
     p.events.push({t:bars[i].t, act:p.tranches===1?'开仓':'加仓'+p.tranches, px, qty:q, reason});
   }
   for(let n=0;n<idx.length;n++){
@@ -98,7 +99,11 @@ function run(bars, funding, s, cfg){
     if(p.side){
       const held=i-p.opened_i, mh=ex.max_hold_bars;
       if(mh&&held>=mh){ pending.push(['close',0,1,'持仓到期']); continue; }
-      if(check(ex.exit_when,f)){ pending.push(['close',0,1,'离场 · '+why(ex.exit_when,f,'离场条件')]); continue; }
+      /* 分批减仓：exit.scale_out={steps,gap_bars}。离场条件触发后分 steps 批卖出，每隔 gap_bars 根卖一批；命中带 "full":true 的条件组则一次清仓；期间再加仓会取消剩余批次 */
+      const so=ex.scale_out||{}, steps=Math.max(1,Math.round(+so.steps||1)), gap=Math.max(1,Math.round(+so.gap_bars||1));
+      if(p.so_left===0&&check(ex.exit_when,f)){ const r='离场 · '+why(ex.exit_when,f,'离场条件'); const g=ex.exit_when.any?ex.exit_when.any.find(c=>cond(c,f)):ex.exit_when;
+        if(steps<=1||(g&&g.full)){ pending.push(['close',0,1,r]); continue; } p.so_left=steps; p.so_next_i=i; p.so_reason=r; }
+      if(p.so_left>0&&i>=p.so_next_i){ const k=steps-p.so_left+1; pending.push(['close',0,1/p.so_left,'分批减仓 '+k+'/'+steps+' · '+p.so_reason]); p.so_left--; p.so_next_i=i+gap; continue; }
       if((dl.leverage_above||dl.loss_from_avg)&&i>=dlCool){
         const lev=eq>0?p.qty*b.c/eq:99, loss=(b.c/p.avg-1)*p.side;
         if((dl.leverage_above&&lev>dl.leverage_above)||(dl.loss_from_avg&&loss<=-Math.abs(dl.loss_from_avg))){ pending.push(['close',0,1-(+(dl.reduce_to??0.5)),'降杠杆']); dlCool=i+(+dl.cooldown_bars||3); continue; }

@@ -305,6 +305,7 @@ function validate(s){
   for(const side of ['long','short']){ const x=s[side]||{}; if(!x.enabled) continue; const blk=x.entry||{}; const cs=[...(blk.all||[]),...(blk.any||[])];
     if(!cs.length) errs.push(side+'：没有开仓条件');
     walk([...cs,...(ew.all||[]),...(ew.any||[])]); }
+  const so=(s.exit||{}).scale_out; if(so&&!(+so.steps>=1)) errs.push('scale_out.steps 需为 ≥1 的整数');
   if(!['long','short'].some(k=>(s[k]||{}).enabled)) errs.push('多空都没有启用');
   return [...new Set(errs)];
 }
@@ -316,7 +317,7 @@ function run(bars, funding, s, cfg){
   const fee=cfg.fee ?? 0.00045, slip=cfg.slippage ?? 0.0005, useF=cfg.use_funding!==false;
   const risk=s.risk||{}, ex=s.exit||{}, maxLev=+risk.max_leverage||3, dl=risk.deleverage||{}, cdStop=+risk.cooldown_after_stop_bars||0;
   let cash=+cfg.capital||10000; const cap0=cash;
-  const newPos=()=>({side:0,qty:0,avg:0,tranches:0,opened_i:-1,last_add_i:-1,entry_t:0,fees:0,funding:0,realized:0,events:[]});
+  const newPos=()=>({side:0,qty:0,avg:0,tranches:0,opened_i:-1,last_add_i:-1,entry_t:0,fees:0,funding:0,realized:0,events:[],so_left:0,so_next_i:-1,so_reason:''});
   let p=newPos(); const trades=[], curve=[]; let pending=[]; let cooldown=-1, dlCool=-1, totFee=0, totFund=0, liquidated=false;
   const equity=px=>cash+(p.side?p.qty*(px-p.avg)*p.side:0);
   const fill=(side,qty,price)=>{ const px=price*(1+slip*side); const f=qty*px*fee; cash-=f; totFee+=f; p.fees+=f; return px; };
@@ -330,7 +331,7 @@ function run(bars, funding, s, cfg){
     const add=Math.min(frac*eq, Math.max(0, maxLev*eq-p.qty*price)); if(add<=eq*0.001) return;
     const q=add/price; const px=fill(side,q,price);
     if(p.side===0){ p.side=side; p.opened_i=i; p.entry_t=bars[i].t; }
-    p.avg=(p.avg*p.qty+px*q)/(p.qty+q); p.qty+=q; p.tranches++; p.last_add_i=i;
+    p.avg=(p.avg*p.qty+px*q)/(p.qty+q); p.qty+=q; p.tranches++; p.last_add_i=i; p.so_left=0;
     p.events.push({t:bars[i].t, act:p.tranches===1?'开仓':'加仓'+p.tranches, px, qty:q, reason});
   }
   for(let n=0;n<idx.length;n++){
@@ -355,7 +356,11 @@ function run(bars, funding, s, cfg){
     if(p.side){
       const held=i-p.opened_i, mh=ex.max_hold_bars;
       if(mh&&held>=mh){ pending.push(['close',0,1,'持仓到期']); continue; }
-      if(check(ex.exit_when,f)){ pending.push(['close',0,1,'离场 · '+why(ex.exit_when,f,'离场条件')]); continue; }
+      /* 分批减仓：exit.scale_out={steps,gap_bars}。离场条件触发后分 steps 批卖出，每隔 gap_bars 根卖一批；命中带 "full":true 的条件组则一次清仓；期间再加仓会取消剩余批次 */
+      const so=ex.scale_out||{}, steps=Math.max(1,Math.round(+so.steps||1)), gap=Math.max(1,Math.round(+so.gap_bars||1));
+      if(p.so_left===0&&check(ex.exit_when,f)){ const r='离场 · '+why(ex.exit_when,f,'离场条件'); const g=ex.exit_when.any?ex.exit_when.any.find(c=>cond(c,f)):ex.exit_when;
+        if(steps<=1||(g&&g.full)){ pending.push(['close',0,1,r]); continue; } p.so_left=steps; p.so_next_i=i; p.so_reason=r; }
+      if(p.so_left>0&&i>=p.so_next_i){ const k=steps-p.so_left+1; pending.push(['close',0,1/p.so_left,'分批减仓 '+k+'/'+steps+' · '+p.so_reason]); p.so_left--; p.so_next_i=i+gap; continue; }
       if((dl.leverage_above||dl.loss_from_avg)&&i>=dlCool){
         const lev=eq>0?p.qty*b.c/eq:99, loss=(b.c/p.avg-1)*p.side;
         if((dl.leverage_above&&lev>dl.leverage_above)||(dl.loss_from_avg&&loss<=-Math.abs(dl.loss_from_avg))){ pending.push(['close',0,1-(+(dl.reduce_to??0.5)),'降杠杆']); dlCool=i+(+dl.cooldown_bars||3); continue; }
@@ -977,8 +982,8 @@ function btPrompt(){
   const rules=ev.map(r=>r.id+' ['+(r.tier==='in'?'采纳':'观察区')+'] IF '+r.if+' THEN '+r.then+(r.asset?'（资产：'+r.asset+'）':'')).join('\n');
   return '你要把一位交易员的 Skill 翻译成可回测的日线策略 JSON。只能使用下面列出的指标，所有比例用小数（-0.15 表示 -15%），信号在日线收盘时计算、下一根开盘成交。\n\n'+
   '可用指标 feature：\n'+Object.entries(BT_FEATS).map(([k,v])=>'- '+k+'：'+v).join('\n')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
-  '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"feature":"rsi_14","op":">","value":70}]}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
-  '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
+  '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"label":"R4","feature":"rsi_14","op":">","value":70}]},"scale_out":{"steps":1,"gap_bars":1}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
+  '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；规则写的是分批减仓、阶梯式减仓、连续几天卖出时，用 exit.scale_out：steps 是分几批卖完，gap_bars 是每批间隔几根 K 线，离场条件触发后按批卖出，不要简化成一次性全平；只有规则明确要求一次清仓的条件组才加 "full":true；规则只要求一次性平仓时 steps 填 1；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
   '交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
 }
 async function btConvert(){
