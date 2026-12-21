@@ -28,7 +28,10 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html');
     rule('R4',{evidence:['fapi_0_1','fapi_0_0'],gates:G(false),note:'与 R5 定投加多方向相反'}),          // 和普通规则冲突 → 观察
     rule('R5',{kind:'仓位',evidence:['fapi_0_1','fapi_0_0'],gates:G(false),note:'与 R4 冲突'}),
     rule('R6',{kind:'风控',evidence:['fapi_0_0'],gates:G(false),weakness:true,note:'与 R1 冲突'}),       // 护栏 → 采纳
-    rule('R7',{evidence:['fchat_0_0','fchat_0_1'],gates:G(false),note:'护栏优先'})]});                 // 只有言论 → 观察
+    rule('R7',{evidence:['fchat_0_0','fchat_0_1'],gates:G(false),note:'护栏优先'}),
+    rule('R8',{evidence:['fchat_0_2','fchat_0_3']}),                                                    // 两条未验证 = 折算 1 条 → 观察
+    rule('R9',{evidence:['fapi_0_0','fapi_0_1','fchat_0_0'],gates:G(false),note:'与 R10 冲突'}),          // 证据更强 → 采纳
+    rule('R10',{evidence:['fchat_0_0','fchat_0_2'],gates:G(false),note:'与 R9 冲突'})]});                  // 证据更弱 → 观察                 // 只有言论 → 观察
   window.__store=store;
   const snap=(id,d)=>({id,exists:d!==undefined,data:()=>d});
   const db={doc:p=>({get:async()=>snap(p.split('/').pop(),store.get(p)),set:async d=>{ store.set(p,JSON.parse(JSON.stringify(d))); },delete:async()=>{store.delete(p)}}),
@@ -59,8 +62,10 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html');
  await pg.click('[data-act=go][data-v=rules]'); await pg.waitForTimeout(400);
  const rr=await pg.$$eval('.rule',els=>els.map(e=>({id:e.querySelector('.num').textContent, t:e.textContent})));
  const tierOf=id=>{ const r=rr.find(x=>x.id===id); return !r?'?':/受护栏约束|证据达标|弱点改写/.test(r.t)?'in':/冲突|证据不足/.test(r.t)?'watch':'?'; };
- const wantR={R1:'in',R4:'watch',R6:'in',R7:'watch'};
+ const wantR={R1:'in',R4:'watch',R6:'in',R7:'watch',R8:'watch',R9:'in',R10:'watch'};
  for(const [id,t] of Object.entries(wantR)){ const got=tierOf(id); console.log(got===t?'ok ':'BAD', id, got); if(got!==t) bad++; }
  const r1=rr.find(x=>x.id==='R1'); console.log('R1 why has guard note:', /受护栏约束（R6 优先）/.test(r1.t)); if(!/受护栏约束（R6 优先）/.test(r1.t)) bad++;
+ const r8=rr.find(x=>x.id==='R8'), r9=rr.find(x=>x.id==='R9'), r10=rr.find(x=>x.id==='R10');
+ console.log('R8 折算:', /折算后 1 条/.test(r8.t), '| R9 优先:', /本条证据更强/.test(r9.t), '| R10 让位:', /对方证据更强/.test(r10.t)); if(!/折算后 1 条/.test(r8.t)||!/本条证据更强/.test(r9.t)||!/对方证据更强/.test(r10.t)) bad++;
  console.log('page errors:', errs.length?errs:'none', '| failures:', bad); await b.close(); process.exit(bad||errs.length?1:0);
 })();
