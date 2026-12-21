@@ -34,7 +34,7 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html');
   const db={doc:p=>({get:async()=>snap(p.split('/').pop(),store.get(p)),set:async d=>{ store.set(p,JSON.parse(JSON.stringify(d))); },delete:async()=>{store.delete(p)}}),
     collection:c=>({limit:()=>({get:async()=>({docs:[...store].filter(([k])=>k.startsWith(c+'/')&&!k.slice(c.length+1).includes('/')).map(([k,v])=>snap(k.split('/').pop(),v))})})})};
   const sample=async()=>({text:'x'}); sample.limits=async()=>({images:{maxCount:5}}); window.__prompts=[];
-  sample.json=async(p)=>{ window.__prompts.push(p); if(/交叉核对/.test(p)) return {duplicates:[],cross:[],flags:[],contradictions:[{ids:['fapi_0_1','fchat_0_0'],reason:'实盘仓位 20%，自述 30%'},{ids:['fchat_0_1','fchat_0_2'],reason:'两段言论说法相反'}]};
+  sample.json=async(p)=>{ window.__prompts.push(p); if(/交叉核对/.test(p)) return {cross:[],flags:[],duplicates:[{keep:'fchat_0_3',drop:['fchat_0_4']}],contradictions:[{ids:['fapi_0_1','fchat_0_0'],reason:'实盘仓位 20%，自述 30%'},{ids:['fchat_0_1','fchat_0_2'],reason:'两段言论说法相反'}]};
     return {rules:[{sub:'A2',if:'A 突破',then:'做多 20%',kind:'开仓',asset:'BTC',evidence:['fapi_0_1','fchat_0_0'],gates:{observable:true,executable:true,no_future:true,no_conflict:true},note:'自述：30%；实盘：20%'}]}; };
   window.claude={use:async n=>({db,sample,user:{id:async()=>'u1'},downloads:{save:async()=>{}}})[n]||null};
  });
@@ -44,6 +44,8 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html');
  let bad=0; const ok=(c,m)=>{ console.log((c?'ok ':'BAD ')+m); if(!c) bad++; };
  await pg.click('[data-act=check]'); await pg.waitForTimeout(600);
  const items=await pg.evaluate(()=>{ const o={}; for(const [k,v] of window.__store) if(k.includes('/items/')) for(const i of v.items) o[i.id]=i; return o; });
+ ok(items.fchat_0_4.status==='merged'&&items.fchat_0_3.corrob&&items.fchat_0_3.corrob.same===1,'重复条目合并并记录互证');
+ ok(/多源互证 \+3/.test(await pg.textContent('#view')),'保留条目显示加分');
  ok(items.fapi_0_1.status==='pending','实盘条目不被标待裁决: '+items.fapi_0_1.status);
  ok(items.fchat_0_0.status==='disputed'&&(items.fchat_0_0.disputeVsT||[]).includes('fapi_0_1'),'言论条目标待裁决并指向实盘');
  ok((items.fapi_0_1.speechConflict||[]).some(x=>x.id==='fchat_0_0'),'实盘条目挂上言论说法');
