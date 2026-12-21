@@ -1246,8 +1246,11 @@ function rdMerged(coin){
   return {max_leverage:both('max_leverage'), max_positions:rdNum(g.max_positions), max_trade:both('max_trade',1), stop_loss:rdNum(a.stop_loss)!=null?a.stop_loss/100:null, daily_loss:both('daily_loss',1), max_consec_losses:rdNum(g.max_consec_losses), pause_bars:rdNum(g.pause_bars), halt_drawdown:rdNum(g.halt_drawdown)!=null?g.halt_drawdown/100:null, halt_loss:rdNum(g.halt_loss)!=null?g.halt_loss/100:null, missing:g.missing||'skip'};
 }
 function rdFmt(v,t){ return rdNum(v)==null?'不限':t==='%'?v+'%':t==='x'?v+' 倍':String(v); }
+/* 写进 Skill 和回测执行分开控制：只要设了任何一项，默认写进 Skill；回测是否执行看“回测时执行” */
+function rdHasAny(r){ return RD_G.some(([k])=>rdNum((r.global||{})[k])!=null)||Object.values(r.assets||{}).some(a=>RD_A.some(([k])=>rdNum(a[k])!=null)); }
+function rdInSkill(){ const r=rdGet(); return rdHasAny(r) && r.skill!==false; }
 function riskMd(){
-  const r=rdGet(); if(!r.on) return ''; const g=r.global||{};
+  const r=rdGet(); if(!rdInSkill()) return ''; const g=r.global||{};
   const lines=['## 风控文档（独立于规则，优先级最高）','','本节由使用者设定，不是从交易员资料里蒸馏出来的。每次决策先检查本节：先全局、后单品种；同一项两层都设了，取更严的值。任何一条触发，都优先于下面的开仓、加仓、平仓规则。','','### 全局风控',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(g[k],t)),'- 数据缺失时：'+RD_MISS[g.missing||'skip'],'','### 单品种风控'];
   const as=Object.entries(r.assets||{}).filter(([,a])=>RD_A.some(([k])=>rdNum(a[k])!=null));
   if(!as.length) lines.push('- 未设置，只按全局风控执行'); else as.forEach(([c,a])=>lines.push('- '+c+'：'+RD_A.filter(([k])=>rdNum(a[k])!=null).map(([k,l,t])=>l+' '+rdFmt(a[k],t)).join('；')));
@@ -1259,9 +1262,9 @@ function riskPanel(){
   const r=rdGet(), g=r.global||{}, coin=String(S.bt.cfg.asset||'').toUpperCase(), a=(r.assets||{})[coin]||{};
   const inp=(nm,v,t)=>'<input name="'+nm+'" type="number" step="any" min="0" value="'+esc(rdNum(v)==null?'':v)+'" placeholder="不限" style="width:90px">';
   const others=Object.entries(r.assets||{}).filter(([c])=>c!==coin&&RD_A.some(([k])=>rdNum((r.assets[c]||{})[k])!=null));
-  return '<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>风控文档 <span class="tag '+(r.on?'hi':'')+'">'+(r.on?'已启用':'未启用')+'</span></h3><p class="small mute">独立于 Skill 规则，优先级最高，由你设定，不从交易员资料里提取。先查全局，再查单品种，同一项两层都设时取更严的值。空着表示不限。启用后回测会先执行这里的限制，生成的 Skill 也会带上这一节。</p></div>'+
+  return '<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>风控文档 <span class="tag '+(r.on?'hi':'')+'">'+(r.on?'回测执行中':'回测未执行')+'</span> <span class="tag '+(rdInSkill()?'hi':'')+'">'+(rdInSkill()?'已写进 Skill':'未写进 Skill')+'</span></h3><p class="small mute">独立于 Skill 规则，优先级最高，由你设定，不从交易员资料里提取。先查全局，再查单品种，同一项两层都设时取更严的值。空着表示不限。启用后回测会先执行这里的限制，生成的 Skill 也会带上这一节。</p></div>'+
     '<div class="row"><button class="sm" type="button" data-act="rdsuggest">填入建议值</button></div></div>'+
-    '<form id="rdform" style="margin-top:10px"><label class="row small" style="gap:6px"><input type="checkbox" name="on"'+(r.on?' checked':'')+'> 启用风控文档</label>'+
+    '<form id="rdform" style="margin-top:10px"><div class="row" style="gap:16px"><label class="row small" style="gap:6px"><input type="checkbox" name="on"'+(r.on?' checked':'')+'> 回测时执行</label><label class="row small" style="gap:6px"><input type="checkbox" name="skill"'+(r.skill!==false?' checked':'')+'> 写进 Skill（放在规则之前，优先级最高）</label></div>'+
     '<h3 style="margin-top:10px">全局</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_G.map(([k,l,t])=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('g_'+k,g[k],t)+'</label>').join('')+
     '<label class="grp small" style="gap:4px"><span class="mute">数据缺失时</span><select name="g_missing">'+Object.entries(RD_MISS).map(([k,l])=>'<option value="'+k+'"'+((g.missing||'skip')===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>'+
     '<h3 style="margin-top:10px">单品种 · '+esc(coin||'—')+'</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_A.map(([k,l,t])=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('a_'+k,a[k],t)+'</label>').join('')+'</div>'+
@@ -1270,10 +1273,10 @@ function riskPanel(){
     '<div class="row" style="justify-content:flex-end;margin-top:8px"><button class="sm pri" type="submit">保存风控文档</button></div></form></div>';
 }
 document.addEventListener('submit', async ev=>{ if(ev.target.id!=='rdform') return; ev.preventDefault(); ev.stopImmediatePropagation(); const fd=new FormData(ev.target), coin=String(S.bt.cfg.asset||'').toUpperCase();
-  const r=JSON.parse(JSON.stringify(rdGet())); r.on=!!fd.get('on'); r.global=r.global||{}; r.assets=r.assets||{};
+  const r=JSON.parse(JSON.stringify(rdGet())); r.on=!!fd.get('on'); r.skill=!!fd.get('skill'); r.global=r.global||{}; r.assets=r.assets||{};
   RD_G.forEach(([k])=>{ r.global[k]=rdNum(fd.get('g_'+k)); }); r.global.missing=fd.get('g_missing')||'skip';
   if(coin){ r.assets[coin]={}; RD_A.forEach(([k])=>{ r.assets[coin][k]=rdNum(fd.get('a_'+k)); }); }
-  S.p.risk=r; await saveMeta(); note(r.on?'风控文档已保存并启用。重新运行回测即可看到效果。':'风控文档已保存，未启用。','ok'); render(); }, true);
+  S.p.risk=r; await saveMeta(); note('风控文档已保存。'+(r.on?'回测时会执行，重新运行回测即可看到效果。':'回测时不执行。')+(rdInSkill()?'第 6 步的 Skill 已带上这一节。':''),'ok'); render(); }, true);
 
 /* ---------- 产品：平台 × 用户级别 × 产品类型 ---------- */
 function prodGet(){ const c=S.bt.cfg; if(c.product) return Object.assign(PRODUCT.defaults(), c.product);
