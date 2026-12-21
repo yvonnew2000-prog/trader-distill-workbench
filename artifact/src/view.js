@@ -23,7 +23,7 @@ function btThin(c, n){ if(!c||c.length<=n) return c; const step=Math.ceil(c.leng
 function btPrompt(){
   const ev=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,evalRule(r))).filter(r=>r.tier!=='out');
   const cur=S.skills[S.skills.length-1];
-  const rules=ev.map((r,i)=>'R'+(i+1)+' ['+(r.tier==='in'?'采纳':'观察区')+'] IF '+r.if+' THEN '+r.then+(r.asset?'（资产：'+r.asset+'）':'')).join('\n');
+  const rules=ev.map(r=>r.id+' ['+(r.tier==='in'?'采纳':'观察区')+'] IF '+r.if+' THEN '+r.then+(r.asset?'（资产：'+r.asset+'）':'')).join('\n');
   return '你要把一位交易员的 Skill 翻译成可回测的日线策略 JSON。只能使用下面列出的指标，所有比例用小数（-0.15 表示 -15%），信号在日线收盘时计算、下一根开盘成交。\n\n'+
   '可用指标 feature：\n'+Object.entries(BT_FEATS).map(([k,v])=>'- '+k+'：'+v).join('\n')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
   '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"feature":"rsi_14","op":">","value":70}]}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
@@ -37,7 +37,7 @@ async function btConvert(){
     if(!r||!r.strategy) throw {code:'invalid_json'};
     const st=r.strategy; st.asset=String(st.asset||S.bt.cfg.asset||'BTC').toUpperCase();
     S.bt.strategy=st; S.bt.text=JSON.stringify(st,null,2); S.bt.mapped=Array.isArray(r.mapped)?r.mapped:[]; S.bt.untrans=Array.isArray(r.untranslatable)?r.untranslatable:[]; S.bt.notes=String(r.notes||'');
-    S.bt.cfg.asset=st.asset; S.bt.result=null; S.bt.err=null; await btSave(); note('策略已生成，可以检查和修改 JSON，然后运行回测。','ok');
+    S.bt.cfg.asset=st.asset; S.bt.skillV=(S.skills[S.skills.length-1]||{}).v||null; S.bt.result=null; S.bt.err=null; await btSave(); note('策略已生成，可以检查和修改 JSON，然后运行回测。','ok');
   }catch(e){ console.error('btConvert', e); note(e&&e.code?sampleErr(e):'生成策略失败：'+(e&&e.message||e),'err'); }
   finally{ S.busy=null; S.ctl=null; render(); }
 }
@@ -55,7 +55,7 @@ async function btRun(){
   try{
     const r=BT.run(bars, fund, st, {capital:+c.capital, fee:(+c.fee)/100, slippage:(+c.slippage)/100, use_funding:!!c.use_funding, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null});
     r.asset=coin; r.range={start:startMs, end:Math.min(e0, m.t[m.t.length-1]), first_bar:m.t[0]}; r.src=m.src;
-    S.bt.strategy=st; S.bt.result=Object.assign(r,{at:Date.now(), cfg:Object.assign({},c)}); setStep(6); await btSave();
+    S.bt.strategy=st; S.bt.result=Object.assign(r,{at:Date.now(), cfg:Object.assign({},c), skillV:S.bt.skillV||null}); setStep(6); await btSave();
   }catch(e){ S.bt.err='回测失败：'+(e.message||e); }
   finally{ S.busy=null; render(); }
 }
@@ -156,19 +156,20 @@ function mktPanel(){
 }
 function vBacktest(){
   if(!S.bt || S.bt.pid!==S.pid){ btLoad().then(render); return busyBox('正在载入回测设置'); }
-  const b=S.bt, c=b.cfg, hasSkill=S.skills.length>0;
+  const b=S.bt, c=b.cfg, hasSkill=S.skills.length>0; const curV=hasSkill?S.skills[S.skills.length-1].v:null; const stale=!!(b.text&&hasSkill&&b.skillV!==curV);
   const inp=(k,l,type,extra)=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input data-bt="'+k+'" type="'+(type||'text')+'" value="'+esc(c[k])+'"'+(extra||'')+'></label>';
   const set='<div class="panel"><h2>第 7 步 · 回测</h2><p class="small mute" style="margin:6px 0 12px">回测在你的浏览器里运行，用下面导入的日线行情和资金费率。信号按日线收盘计算、次日开盘成交；止损先于止盈判定；包含手续费、滑点和每日资金费。“记录期间”默认取导入地址的成交覆盖时段，用来对比交易员实际操作期和其他时期的表现。</p>'+
     '<div class="row" style="gap:12px;align-items:flex-end">'+inp('asset','标的','text',' style="width:90px"')+inp('start','开始','date')+inp('end','结束','date')+inp('is_start','记录期间 · 开始','date')+inp('is_end','记录期间 · 结束','date')+inp('capital','初始资金','number',' style="width:110px" min="100"')+inp('fee','手续费 %','number',' style="width:80px" step="0.005" min="0"')+inp('slippage','滑点 %','number',' style="width:80px" step="0.01" min="0"')+
     '<label class="row small" style="gap:6px"><input type="checkbox" data-bt="use_funding"'+(c.use_funding?' checked':'')+'> 计入资金费</label></div></div>';
   const mapped=(b.mapped.length||b.untrans.length)?'<div class="row" style="gap:16px;align-items:flex-start;margin-top:12px"><div style="flex:1 1 300px"><h3>已翻译 '+b.mapped.length+'</h3><ul class="small">'+b.mapped.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.how)+'</li>').join('')+'</ul></div><div style="flex:1 1 300px"><h3>无法回测 '+b.untrans.length+'</h3><ul class="small">'+b.untrans.map(m=>'<li><b>'+esc(m.rule)+'</b> '+esc(m.why)+'</li>').join('')+'</ul></div></div>'+(b.notes?'<p class="small mute" style="margin-top:6px">假设：'+esc(b.notes)+'</p>':''):'';
-  const strat=mktPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
+  const strat=mktPanel()+'<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>策略</h3><p class="small mute">由 Claude 把 Skill 里的规则翻成可执行条件。你可以直接改 JSON 里的数字再回测。</p></div><button class="sm'+(b.text&&!stale?'':' pri')+'" data-act="btconvert"'+(S.busy||!hasSkill?' disabled':'')+'>'+(b.text?'重新翻译':'把 Skill 转成可回测策略')+'</button></div>'+
     (hasSkill?'':'<p class="small" style="color:var(--mid);margin-top:8px">还没有 Skill，先完成第 6 步。</p>')+
+    (stale?'<div class="banner err" style="margin-top:10px">当前策略是按 '+(b.skillV?'Skill V'+b.skillV:'旧版 Skill')+' 翻译的，最新是 Skill V'+curV+'。直接运行测的还是旧规则，请先点“重新翻译”。</div>':'')+
     (b.text?'<textarea id="btjson" spellcheck="false" style="width:100%;min-height:260px;margin-top:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px">'+esc(b.text)+'</textarea>':'')+mapped+
     (b.err?'<div class="banner err" style="margin-top:10px">'+esc(b.err)+'</div>':'')+
     '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="pri" data-act="btrun"'+(S.busy||!b.text?' disabled':'')+'>运行回测</button></div></div>';
   const r=b.result;
-  const res=r?'<div class="panel"><div class="row" style="justify-content:space-between"><h3>结果 · '+esc(r.asset)+' '+isoDay(r.range.start)+' → '+isoDay(r.range.end)+'</h3><span class="small mute">'+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</span></div>'+
+  const res=r?'<div class="panel"><div class="row" style="justify-content:space-between"><h3>结果 · '+(r.skillV?'Skill V'+r.skillV+' · ':'')+esc(r.asset)+' '+isoDay(r.range.start)+' → '+isoDay(r.range.end)+'</h3><span class="small mute">'+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</span></div>'+
     (r.range.start>Date.parse(c.start)+864e5*2?'<p class="small" style="color:var(--mid)">'+esc(r.asset)+' 在 Hyperliquid 的日线从 '+isoDay(r.range.first_bar)+' 开始，扣除 60 天指标预热后从 '+isoDay(r.range.start)+' 起算。</p>':'')+
     btChart(r)+btMetrics(r)+btTrades(r)+'</div>':'';
   const later='<div class="panel"><h3>第 8–10 步 · Vault 与经营权（未接入）</h3><p class="small mute">创建 Vault、公开或私密经营、定价依赖 R25 / TopNod 的账户与资金接口。</p></div>';
