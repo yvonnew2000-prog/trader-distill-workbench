@@ -1096,6 +1096,8 @@ function btTrades(res){
   /* 每一次开仓、加仓、减仓、平仓单独一行，按时间顺序 */
   const ops=[]; ts.forEach((t,k)=>{ const ev=t.events&&t.events.length?t.events:[{t:t.entry_t,act:'开仓',px:t.avg_entry,qty:null,reason:t.entry_reason||''},{t:t.exit_t,act:'平仓',px:t.exit_px,qty:null,reason:t.reason}];
     ev.forEach((e,n)=>ops.push({round:k+1, side:t.side, t:e.t, act:e.act, px:e.px, usd:e.qty!=null?e.qty*e.px:null, reason:e.reason, pnl:n===ev.length-1&&/平仓/.test(e.act)?t.pnl:null})); });
+  const legacy=!ts.some(t=>t.events&&t.events.length);
+  const legacyNote=legacy?'<div class="banner err" style="margin-top:12px">这份结果是在“操作明细”上线前生成的，当时没有记录每次开仓、加仓的原因和金额，所以下表这两列是空的。点“重新运行回测”就会补齐。<div class="row" style="margin-top:8px"><button class="sm pri" data-act="btrun"'+(S.busy?' disabled':'')+'>重新运行回测</button></div></div>':'';
   const shown=ops.slice(-300);
   const actColor=a=>/开仓|加仓/.test(a)?'var(--hi)':'var(--lo)';
   const opsTable='<details open style="margin-top:12px"><summary>操作明细（'+ops.length+' 次操作，共 '+ts.length+' 轮'+(ops.length>300?'，显示最近 300 次':'')+'）</summary><p class="small mute" style="margin:6px 0">按时间顺序列出每一次开仓、加仓、减仓、平仓。“轮”指从开仓到清仓的完整一次持仓，本轮盈亏写在清仓那一行。</p><div class="scroll"><table><thead><tr><th>日期</th><th class="num">轮</th><th>操作</th><th>方向</th><th class="num">成交价</th><th class="num">金额(USD)</th><th>原因</th><th class="num">本轮盈亏</th></tr></thead><tbody>'+
@@ -1103,7 +1105,7 @@ function btTrades(res){
   const list=ts.slice(-60).reverse();
   const roundTable='<details style="margin-top:8px"><summary>按轮汇总（'+ts.length+' 轮'+(ts.length>60?'，显示最近 60 轮':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>清仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">清仓价</th><th class="num">盈亏</th><th>开仓原因</th><th>清仓原因</th></tr></thead><tbody>'+
     list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td class="small">'+esc(t.entry_reason||'—')+'</td><td class="small">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
-  return opsTable+roundTable;
+  return legacyNote+opsTable+roundTable;
 }
 function mktPanel(){
   const b=S.bt, list=(b.mkts||[]); const coin=String(b.cfg.asset||'').toUpperCase(); const has=list.includes(coin);
