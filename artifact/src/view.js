@@ -27,7 +27,7 @@ function btPrompt(){
   return '你要把一位交易员的 Skill 翻译成可回测的日线策略 JSON。只能使用下面列出的指标，所有比例用小数（-0.15 表示 -15%），信号在日线收盘时计算、下一根开盘成交。\n\n'+
   '可用指标 feature：\n'+Object.entries(BT_FEATS).map(([k,v])=>'- '+k+'：'+v).join('\n')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
   '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"feature":"rsi_14","op":">","value":70}]}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
-  '要求：entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
+  '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
   '交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
 }
 async function btConvert(){
@@ -143,8 +143,8 @@ function btMetrics(res){
 function btTrades(res){
   const ts=res.trades||[]; if(!ts.length) return '<p class="mute small" style="margin-top:10px">区间内没有触发任何交易。可以放宽开仓条件后再试。</p>';
   const list=ts.slice(-60).reverse();
-  return '<details style="margin-top:12px"><summary>逐笔交易（'+ts.length+' 笔'+(ts.length>60?'，显示最近 60 笔':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>平仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">平仓价</th><th class="num">盈亏</th><th>原因</th></tr></thead><tbody>'+
-    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td>'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
+  return '<details style="margin-top:12px"><summary>逐笔交易（'+ts.length+' 笔'+(ts.length>60?'，显示最近 60 笔':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>平仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">平仓价</th><th class="num">盈亏</th><th>开仓原因</th><th>平仓原因</th></tr></thead><tbody>'+
+    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td class="small">'+esc(t.entry_reason||'—')+(t.tranches>1?'<div class="mute">另加仓 '+(t.tranches-1)+' 次</div>':'')+'</td><td class="small">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
 }
 function mktPanel(){
   const b=S.bt, list=(b.mkts||[]); const coin=String(b.cfg.asset||'').toUpperCase(); const has=list.includes(coin);

@@ -32,6 +32,15 @@ function features(bars, funding){
 }
 function cond(c, f){ if(c&&(c.all||c.any)&&!c.feature) return check(c,f); const v=f[c&&c.feature]; if(v==null) return false; const x=c.value;
   switch(c.op){ case '<': return v<x; case '<=': return v<=x; case '>': return v>x; case '>=': return v>=x; case 'between': return Array.isArray(x)&&x[0]<=v&&v<=x[1]; } return false; }
+/* 说明命中了哪组条件：有 label 用 label（如 R2），并附上当时的指标值 */
+const PCT=new Set(['ret_1','ret_3','ret_7','ret_30','dd_20','dd_60','up_20','sma_ratio_20','sma_ratio_50','vol_20']);
+function fmtV(k,v){ if(v==null||!Number.isFinite(+v)) return String(v); if(PCT.has(k)) return (v*100).toFixed(1)+'%'; if(k.startsWith('funding')) return (v*100).toFixed(4)+'%'; return (+v).toFixed(1); }
+function condText(c,f){ if(c&&(c.all||c.any)&&!c.feature) return (c.all||c.any).filter(x=>cond(x,f)).map(x=>condText(x,f)).join('，'); const v=f[c.feature]; return c.feature+' '+fmtV(c.feature,v)+' '+c.op+' '+(Array.isArray(c.value)?'['+c.value.map(x=>fmtV(c.feature,x)).join(', ')+']':fmtV(c.feature,c.value)); }
+function why(b, f, base){
+  if(!b) return base;
+  if(b.any&&b.any.length){ const i=b.any.findIndex(c=>cond(c,f)); if(i<0) return base; const c=b.any[i]; const lab=c.label||b.label||(b.any.length>1?'第 '+(i+1)+' 组':''); return (lab?lab+'：':'')+condText(c,f); }
+  return (b.label?b.label+'：':'')+condText(b,f);
+}
 function check(b, f){ if(!b) return false; if(b.all&&b.all.length) return b.all.every(c=>cond(c,f)); if(b.any&&b.any.length) return b.any.some(c=>cond(c,f)); return false; }
 function validate(s){
   const errs=[];
@@ -57,7 +66,7 @@ function run(bars, funding, s, cfg){
   function close(frac, price, reason, i){
     const q=p.qty*frac; const px=fill(-p.side,q,price); const pnl=q*(px-p.avg)*p.side; cash+=pnl; p.realized+=pnl; p.qty-=q;
     p.events.push({t:bars[i].t, act:frac<0.999?'减仓':'平仓', px, qty:q, reason});
-    if(frac>=0.999||p.qty<=1e-12){ trades.push({side:p.side===1?'多':'空', entry_t:p.entry_t, exit_t:bars[i].t, avg_entry:p.avg, exit_px:px, tranches:p.tranches, pnl:p.realized-p.fees-p.funding, fees:p.fees, funding:p.funding, bars:i-p.opened_i, reason, events:p.events}); p=newPos(); }
+    if(frac>=0.999||p.qty<=1e-12){ trades.push({side:p.side===1?'多':'空', entry_t:p.entry_t, exit_t:bars[i].t, avg_entry:p.avg, exit_px:px, tranches:p.tranches, pnl:p.realized-p.fees-p.funding, fees:p.fees, funding:p.funding, bars:i-p.opened_i, reason, entry_reason:(p.events.find(e=>e.act==='开仓')||{}).reason||'', events:p.events}); p=newPos(); }
   }
   function open(side, frac, price, reason, i){
     const eq=equity(price); if(eq<=0) return;
@@ -89,7 +98,7 @@ function run(bars, funding, s, cfg){
     if(p.side){
       const held=i-p.opened_i, mh=ex.max_hold_bars;
       if(mh&&held>=mh){ pending.push(['close',0,1,'持仓到期']); continue; }
-      if(check(ex.exit_when,f)){ pending.push(['close',0,1,'离场条件']); continue; }
+      if(check(ex.exit_when,f)){ pending.push(['close',0,1,'离场 · '+why(ex.exit_when,f,'离场条件')]); continue; }
       if((dl.leverage_above||dl.loss_from_avg)&&i>=dlCool){
         const lev=eq>0?p.qty*b.c/eq:99, loss=(b.c/p.avg-1)*p.side;
         if((dl.leverage_above&&lev>dl.leverage_above)||(dl.loss_from_avg&&loss<=-Math.abs(dl.loss_from_avg))){ pending.push(['close',0,1-(+(dl.reduce_to??0.5)),'降杠杆']); dlCool=i+(+dl.cooldown_bars||3); continue; }
@@ -99,7 +108,7 @@ function run(bars, funding, s, cfg){
     for(const [side,key] of [[1,'long'],[-1,'short']]){
       const x=s[key]||{}; if(!x.enabled||!(p.side===0||p.side===side)) continue;
       if(p.side===side&&(p.tranches>=(+x.tranches||1)||i-p.last_add_i<(+x.tranche_gap_bars||1))) continue;
-      if(check(x.entry,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),'开仓条件']); break; }
+      if(check(x.entry,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),why(x.entry,f,'开仓条件')]); break; }
     }
   }
   if(p.side&&curve.length){ const last=idx[Math.min(curve.length,idx.length)-1]; close(1,bars[last].c,'回测结束',last); curve[curve.length-1].eq=cash; }

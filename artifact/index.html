@@ -289,6 +289,15 @@ function features(bars, funding){
 }
 function cond(c, f){ if(c&&(c.all||c.any)&&!c.feature) return check(c,f); const v=f[c&&c.feature]; if(v==null) return false; const x=c.value;
   switch(c.op){ case '<': return v<x; case '<=': return v<=x; case '>': return v>x; case '>=': return v>=x; case 'between': return Array.isArray(x)&&x[0]<=v&&v<=x[1]; } return false; }
+/* 说明命中了哪组条件：有 label 用 label（如 R2），并附上当时的指标值 */
+const PCT=new Set(['ret_1','ret_3','ret_7','ret_30','dd_20','dd_60','up_20','sma_ratio_20','sma_ratio_50','vol_20']);
+function fmtV(k,v){ if(v==null||!Number.isFinite(+v)) return String(v); if(PCT.has(k)) return (v*100).toFixed(1)+'%'; if(k.startsWith('funding')) return (v*100).toFixed(4)+'%'; return (+v).toFixed(1); }
+function condText(c,f){ if(c&&(c.all||c.any)&&!c.feature) return (c.all||c.any).filter(x=>cond(x,f)).map(x=>condText(x,f)).join('，'); const v=f[c.feature]; return c.feature+' '+fmtV(c.feature,v)+' '+c.op+' '+(Array.isArray(c.value)?'['+c.value.map(x=>fmtV(c.feature,x)).join(', ')+']':fmtV(c.feature,c.value)); }
+function why(b, f, base){
+  if(!b) return base;
+  if(b.any&&b.any.length){ const i=b.any.findIndex(c=>cond(c,f)); if(i<0) return base; const c=b.any[i]; const lab=c.label||b.label||(b.any.length>1?'第 '+(i+1)+' 组':''); return (lab?lab+'：':'')+condText(c,f); }
+  return (b.label?b.label+'：':'')+condText(b,f);
+}
 function check(b, f){ if(!b) return false; if(b.all&&b.all.length) return b.all.every(c=>cond(c,f)); if(b.any&&b.any.length) return b.any.some(c=>cond(c,f)); return false; }
 function validate(s){
   const errs=[];
@@ -314,7 +323,7 @@ function run(bars, funding, s, cfg){
   function close(frac, price, reason, i){
     const q=p.qty*frac; const px=fill(-p.side,q,price); const pnl=q*(px-p.avg)*p.side; cash+=pnl; p.realized+=pnl; p.qty-=q;
     p.events.push({t:bars[i].t, act:frac<0.999?'减仓':'平仓', px, qty:q, reason});
-    if(frac>=0.999||p.qty<=1e-12){ trades.push({side:p.side===1?'多':'空', entry_t:p.entry_t, exit_t:bars[i].t, avg_entry:p.avg, exit_px:px, tranches:p.tranches, pnl:p.realized-p.fees-p.funding, fees:p.fees, funding:p.funding, bars:i-p.opened_i, reason, events:p.events}); p=newPos(); }
+    if(frac>=0.999||p.qty<=1e-12){ trades.push({side:p.side===1?'多':'空', entry_t:p.entry_t, exit_t:bars[i].t, avg_entry:p.avg, exit_px:px, tranches:p.tranches, pnl:p.realized-p.fees-p.funding, fees:p.fees, funding:p.funding, bars:i-p.opened_i, reason, entry_reason:(p.events.find(e=>e.act==='开仓')||{}).reason||'', events:p.events}); p=newPos(); }
   }
   function open(side, frac, price, reason, i){
     const eq=equity(price); if(eq<=0) return;
@@ -346,7 +355,7 @@ function run(bars, funding, s, cfg){
     if(p.side){
       const held=i-p.opened_i, mh=ex.max_hold_bars;
       if(mh&&held>=mh){ pending.push(['close',0,1,'持仓到期']); continue; }
-      if(check(ex.exit_when,f)){ pending.push(['close',0,1,'离场条件']); continue; }
+      if(check(ex.exit_when,f)){ pending.push(['close',0,1,'离场 · '+why(ex.exit_when,f,'离场条件')]); continue; }
       if((dl.leverage_above||dl.loss_from_avg)&&i>=dlCool){
         const lev=eq>0?p.qty*b.c/eq:99, loss=(b.c/p.avg-1)*p.side;
         if((dl.leverage_above&&lev>dl.leverage_above)||(dl.loss_from_avg&&loss<=-Math.abs(dl.loss_from_avg))){ pending.push(['close',0,1-(+(dl.reduce_to??0.5)),'降杠杆']); dlCool=i+(+dl.cooldown_bars||3); continue; }
@@ -356,7 +365,7 @@ function run(bars, funding, s, cfg){
     for(const [side,key] of [[1,'long'],[-1,'short']]){
       const x=s[key]||{}; if(!x.enabled||!(p.side===0||p.side===side)) continue;
       if(p.side===side&&(p.tranches>=(+x.tranches||1)||i-p.last_add_i<(+x.tranche_gap_bars||1))) continue;
-      if(check(x.entry,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),'开仓条件']); break; }
+      if(check(x.entry,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),why(x.entry,f,'开仓条件')]); break; }
     }
   }
   if(p.side&&curve.length){ const last=idx[Math.min(curve.length,idx.length)-1]; close(1,bars[last].c,'回测结束',last); curve[curve.length-1].eq=cash; }
@@ -969,7 +978,7 @@ function btPrompt(){
   return '你要把一位交易员的 Skill 翻译成可回测的日线策略 JSON。只能使用下面列出的指标，所有比例用小数（-0.15 表示 -15%），信号在日线收盘时计算、下一根开盘成交。\n\n'+
   '可用指标 feature：\n'+Object.entries(BT_FEATS).map(([k,v])=>'- '+k+'：'+v).join('\n')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
   '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"feature":"rsi_14","op":">","value":70}]}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
-  '要求：entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
+  '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
   '交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
 }
 async function btConvert(){
@@ -1085,8 +1094,8 @@ function btMetrics(res){
 function btTrades(res){
   const ts=res.trades||[]; if(!ts.length) return '<p class="mute small" style="margin-top:10px">区间内没有触发任何交易。可以放宽开仓条件后再试。</p>';
   const list=ts.slice(-60).reverse();
-  return '<details style="margin-top:12px"><summary>逐笔交易（'+ts.length+' 笔'+(ts.length>60?'，显示最近 60 笔':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>平仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">平仓价</th><th class="num">盈亏</th><th>原因</th></tr></thead><tbody>'+
-    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td>'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
+  return '<details style="margin-top:12px"><summary>逐笔交易（'+ts.length+' 笔'+(ts.length>60?'，显示最近 60 笔':'')+'）</summary><div class="scroll"><table><thead><tr><th>方向</th><th>开仓</th><th>平仓</th><th class="num">批次</th><th class="num">均价</th><th class="num">平仓价</th><th class="num">盈亏</th><th>开仓原因</th><th>平仓原因</th></tr></thead><tbody>'+
+    list.map(t=>'<tr><td>'+esc(t.side)+'</td><td class="num">'+isoDay(t.entry_t)+'</td><td class="num">'+isoDay(t.exit_t)+'</td><td class="num">'+t.tranches+'</td><td class="num">'+(+t.avg_entry).toPrecision(6)+'</td><td class="num">'+(+t.exit_px).toPrecision(6)+'</td><td class="num" style="color:'+(t.pnl>0?'var(--hi)':'var(--lo)')+'">'+fmtN(Math.round(t.pnl))+'</td><td class="small">'+esc(t.entry_reason||'—')+(t.tranches>1?'<div class="mute">另加仓 '+(t.tranches-1)+' 次</div>':'')+'</td><td class="small">'+esc(t.reason)+'</td></tr>').join('')+'</tbody></table></div></details>';
 }
 function mktPanel(){
   const b=S.bt, list=(b.mkts||[]); const coin=String(b.cfg.asset||'').toUpperCase(); const has=list.includes(coin);
