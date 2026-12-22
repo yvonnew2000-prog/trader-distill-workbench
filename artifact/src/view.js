@@ -145,6 +145,7 @@ function btChart(res){
 function btHints(res){ const f=res.metrics.full, o=res.metrics.out_sample, h=[];
   if(!f.trades) h.push('当前规则在回测期未产生信号，无法评估。建议重新检查规则或补充上传资料。');
   else { if(f.trades<20) h.push('交易样本较少（'+f.trades+' 笔），统计结果参考性有限。'); if(o&&o.total_return<0) h.push('样本外为负收益，建议仅做纸面测试或补充资料。'); if((f.realized_mdd??f.max_drawdown)<-0.5) h.push('回撤较高，稳定版会尝试降低回撤。'); }
+  const sc=S.p&&S.p.scope&&S.p.scope.confirmed?S.p.scope:null; if(sc&&res.asset&&(sc.assets||[]).length&&!sc.assets.map(x=>String(x).toUpperCase()).includes(String(res.asset).toUpperCase())) h.push(res.asset+' 不在你确认的适用资产（'+sc.assets.join('、')+'）里，结果属于外推。');
   /* SOP 8：品种适配度 */
   const D=typeof LAB!=='undefined'&&LAB.credData; if(D&&D.seg.length&&res.asset){ const n=D.seg.filter(x=>x.coin===res.asset).length, tot=D.seg.length, cnt={}; D.seg.forEach(x=>cnt[x.coin]=(cnt[x.coin]||0)+1); const main=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0][0];
     if(!n) h.push('交易员历史未交易过 '+res.asset+'，规则迁移属于外推，可能失效，建议先纸面测试或小仓验证。'); else if(res.asset!==main&&(n<5&&n/tot<0.1)) h.push('交易员历史仅交易 '+res.asset+' '+n+' 笔，样本较少，规则适用性待验证。'); else if(res.asset!==main) h.push('该品种在交易员历史中占 '+Math.round(n/tot*100)+'%（'+n+' 笔），属于其常交易品种。'); }
@@ -218,7 +219,7 @@ function riskMd(){
   lines.push('','### 触发即停机','- 净值较峰值回撤达到 '+rdFmt(g.halt_drawdown,'%')+'，或净值较初始亏损达到 '+rdFmt(g.halt_loss,'%')+(g.missing==='halt'?'，或行情 / 账户数据缺失':'')+'：全部平仓，停止交易，等人工复核后才能恢复。','- 单日亏损超限：当日平仓，暂停开仓 '+rdFmt(g.pause_bars,'n')+' 天；连续亏损达到次数：暂停开仓 '+rdFmt(g.pause_bars,'n')+' 天。','');
   return lines.join('\n');
 }
-function skillWithRisk(md){ const vm=(typeof variantMd==='function')?variantMd():''; if(vm&&!/## 版本参数：/.test(md)){ const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+vm:md.slice(0,i+1)+vm+'\n'+md.slice(i+1); } const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
+function skillWithRisk(md){ const sm=(typeof scopeMd==='function')?scopeMd():''; if(sm&&!/## 适用范围（用户已确认）/.test(md)){ /* 用户确认的范围替换 Skill 原来的“适用范围”一节，避免两处说法打架 */ const re=/(^|\n)## 适用范围[^\n]*\n[\s\S]*?(?=\n## |$)/; if(re.test(md)) md=md.replace(re,(m0,pre)=>pre+sm.trim()+'\n'); else { const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+sm:md.slice(0,i+1)+sm+'\n'+md.slice(i+1); } } const vm=(typeof variantMd==='function')?variantMd():''; if(vm&&!/## 版本参数：/.test(md)){ const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+vm:md.slice(0,i+1)+vm+'\n'+md.slice(i+1); } const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
 function riskPanel(){
   const r=rdGet(), g=r.global||{}, coin=String(S.bt.cfg.asset||'').toUpperCase(), a=(r.assets||{})[coin]||{}, E=rdEff(), au=E.auto;
   const inp=(nm,v,ph)=>'<input name="'+nm+'" type="number" step="any" min="0" value="'+esc(rdNum(v)==null?'':v)+'" placeholder="'+esc(ph)+'" style="width:90px">';
