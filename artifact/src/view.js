@@ -141,12 +141,22 @@ function btChart(res){
   const nx=5, xt=Array.from({length:nx},(_,i)=>t0+(t1-t0)*i/(nx-1)).map(t=>'<text x="'+x(t).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle" font-size="11" fill="var(--mute)">'+isoDay(t).slice(0,7)+'</text>').join('');
   return '<figure style="margin:12px 0 0"><svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="策略权益与买入持有对比">'+band+yt+xt+'<path d="'+path('bh')+'" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/><path d="'+path('eq')+'" fill="none" stroke="var(--acc)" stroke-width="2"/></svg><figcaption class="small mute row" style="gap:16px"><span><b style="color:var(--acc)">━</b> 策略权益</span><span><b style="color:var(--mute)">┅</b> 买入持有 '+esc(res.asset)+'</span></figcaption></figure>';
 }
+/* SOP 5.3：不判通过 / 不通过，只给风险提示 */
+function btHints(res){ const f=res.metrics.full, o=res.metrics.out_sample, h=[];
+  if(!f.trades) h.push('当前规则在回测期未产生信号，无法评估。建议重新检查规则或补充上传资料。');
+  else { if(f.trades<20) h.push('交易样本较少（'+f.trades+' 笔），统计结果参考性有限。'); if(o&&o.total_return<0) h.push('样本外为负收益，建议仅做纸面测试或补充资料。'); if((f.realized_mdd??f.max_drawdown)<-0.5) h.push('回撤较高，稳定版会尝试降低回撤。'); }
+  /* SOP 8：品种适配度 */
+  const D=typeof LAB!=='undefined'&&LAB.credData; if(D&&D.seg.length&&res.asset){ const n=D.seg.filter(x=>x.coin===res.asset).length, tot=D.seg.length, cnt={}; D.seg.forEach(x=>cnt[x.coin]=(cnt[x.coin]||0)+1); const main=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0][0];
+    if(!n) h.push('交易员历史未交易过 '+res.asset+'，规则迁移属于外推，可能失效，建议先纸面测试或小仓验证。'); else if(res.asset!==main&&(n<5&&n/tot<0.1)) h.push('交易员历史仅交易 '+res.asset+' '+n+' 笔，样本较少，规则适用性待验证。'); else if(res.asset!==main) h.push('该品种在交易员历史中占 '+Math.round(n/tot*100)+'%（'+n+' 笔），属于其常交易品种。'); }
+  else if(typeof credPrep==='function'&&S.p) credPrep();
+  return h.length?'<div class="banner err" style="margin-top:8px"><b>风险提示</b><ul class="small" style="margin:4px 0 0 16px">'+h.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div>':''; }
 function btMetrics(res){
   const m=res.metrics, cols=[['full','全周期'],['in_sample','记录期间'],['out_sample','记录期外']].filter(([k])=>m[k]);
-  const rows=[['总收益','total_return',v=>pct(v)],['年化收益','cagr',v=>pct(v)],['最大回撤','max_drawdown',v=>pct(v)],['夏普（年化）','sharpe',v=>v==null?'—':v.toFixed(2)],['交易次数','trades',v=>v??'—'],['胜率','win_rate',v=>pct(v,0)],['盈亏比（总盈利 / 总亏损）','profit_factor',v=>v==null?'—':v.toFixed(2)],['平均持仓天数','avg_hold_bars',v=>v==null?'—':v.toFixed(1)],['同期买入持有','buy_hold',v=>pct(v)],['天数','days',v=>v]];
+  const n2=v=>v==null?'—':v.toFixed(2), money=v=>v==null?'—':fmtN(Math.round(v));
+  const rows=[['总收益','total_return',v=>pct(v)],['年化收益','cagr',v=>pct(v)],['已实现最大回撤（按平仓结算）','realized_mdd',v=>v==null?'—':pct(v)],['未实现最大回撤（逐日盯市）','max_drawdown',v=>pct(v)],['回撤谷底日期','mdd_t',v=>v?isoDay(v):'—'],['Sharpe（年化）','sharpe',n2],['Sortino（年化）','sortino',n2],['交易笔数（轮）','trades',v=>v??'—'],['胜率','win_rate',v=>pct(v,0)],['Profit Factor（总盈利 / 总亏损）','profit_factor',n2],['单笔最大盈利','max_win',money],['单笔最大亏损','max_loss',money],['平均持仓天数','avg_hold_bars',v=>v==null?'—':v.toFixed(1)],['持仓时间占比','time_in_market',v=>v==null?'—':pct(v,0).replace('+','')],['平均杠杆（持仓期间）','avg_leverage',v=>v?v.toFixed(2)+' 倍':'—'],['总成交额','turnover',money],['手续费占初始资金','fee_pct',v=>v==null?'—':(v*100).toFixed(2)+'%'],['同期买入持有','buy_hold',v=>pct(v)],['天数','days',v=>v]];
   const tone=(k,v)=>k==='total_return'||k==='cagr'?(v>0?' style="color:var(--hi)"':v<0?' style="color:var(--lo)"':''):'';
   return '<div class="scroll"><table><thead><tr><th>指标</th>'+cols.map(([,l])=>'<th class="num">'+l+'</th>').join('')+'</tr></thead><tbody>'+rows.map(([l,k,f])=>'<tr><td>'+l+'</td>'+cols.map(([c])=>'<td class="num"'+tone(k,m[c][k])+'>'+esc(f(m[c][k]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+
-    '<p class="small mute" style="margin-top:6px">手续费合计 '+fmtN(Math.round(m.full.fees||0))+' · 资金费合计 '+fmtN(Math.round(m.full.funding||0))+'（正数 = 支出）'+(res.liquidated?' · <b style="color:var(--lo)">账户被强平</b>':'')+'</p>';
+    btHints(res)+'<p class="small mute" style="margin-top:6px">手续费合计 '+fmtN(Math.round(m.full.fees||0))+' · 资金费合计 '+fmtN(Math.round(m.full.funding||0))+'（正数 = 支出）'+(res.liquidated?' · <b style="color:var(--lo)">账户被强平</b>':'')+'</p>';
 }
 function btTrades(res){
   const ts=res.trades||[]; if(!ts.length) return '<p class="mute small" style="margin-top:10px">区间内没有触发任何交易。可以放宽开仓条件后再试。</p>';

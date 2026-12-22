@@ -158,6 +158,13 @@ function metrics(segs, trades, fees, fund){
   const m={total_return:tot-1, cagr:days>0&&tot>0?tot**(365/days)-1:-1, max_drawdown:mdd, sharpe:sd>0?mean/sd*Math.sqrt(365):0, trades:trades.length,
     win_rate:trades.length?wins.length/trades.length:null, profit_factor:trades.length?(gl>0?gw/gl:null):null, avg_hold_bars:trades.length?trades.reduce((a,t)=>a+t.bars,0)/trades.length:null, buy_hold:bh-1, days};
   if(fees!=null){ m.fees=fees; m.funding=fund; }
+  /* SOP 5.2 指标包：Sortino、已实现 / 未实现回撤、回撤谷底时间、单笔最大盈亏、持仓时间占比、平均杠杆、总成交额、手续费占比 */
+  const dn=rets.filter(r=>r<0), dsd=dn.length?Math.sqrt(dn.reduce((a,r)=>a+r*r,0)/rets.length):0; m.sortino=dsd>0?mean/dsd*Math.sqrt(365):0;
+  let trough=null, wpk=-1, wmdd=0; for(const c of segs){ let pk=c[0].eq; for(const pt of c){ pk=Math.max(pk,pt.eq); const d=pk>0?pt.eq/pk-1:-1; if(d<wmdd){ wmdd=d; trough=pt.t; } } } m.mdd_t=trough;
+  const eq0=segs.length&&segs[0].length?segs[0][0].eq:0; let rq=eq0, rpk=eq0, rmdd=0; trades.slice().sort((a,b)=>a.exit_t-b.exit_t).forEach(t=>{ rq+=t.pnl; rpk=Math.max(rpk,rq); if(rpk>0) rmdd=Math.min(rmdd,rq/rpk-1); }); m.realized_mdd=rmdd;
+  m.max_win=trades.length?Math.max(...trades.map(t=>t.pnl)):null; m.max_loss=trades.length?Math.min(...trades.map(t=>t.pnl)):null;
+  const pts=segs.flat(), held=pts.filter(pt=>pt.pos); m.time_in_market=pts.length?held.length/pts.length:null; m.avg_leverage=held.length?held.reduce((a,pt)=>a+Math.abs(pt.pos),0)/held.length:0;
+  m.turnover=trades.reduce((a,t)=>a+(t.events||[]).reduce((b,e)=>b+(e.qty||0)*(e.px||0),0),0); if(fees!=null&&eq0>0) m.fee_pct=fees/eq0;
   return m;
 }
 return {FEATURES, features, validate, run, metrics, DAY, dayOf, check, cond};

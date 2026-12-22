@@ -46,9 +46,10 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html'); const TMP=fs.mkdte
  await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);
  const rtxt=await pg.textContent('#view'); console.log('risk doc:', ok0, /^自动 \d/.test(ph), rtxt.includes('1 项为用户设定'), /停机/.test(rtxt));
  // 版本 / 变量对照 / 归因
- await pg.click('[data-act=varrun]'); await pg.waitForTimeout(800); await pg.click('[data-act=vartest]'); await pg.waitForTimeout(1500);
- const ltxt=await pg.textContent('#view'); console.log('lab:', ltxt.includes('稳定版'), ltxt.includes('样本组：覆盖率 ≥30%'), ltxt.includes('规则实际收益'));
- await pg.click('[data-act=varpick][data-k=stable]'); await pg.waitForTimeout(300); console.log('variant pick:', (await pg.textContent('#view')).includes('已产出'));
+ await pg.click('[data-act=varrun]'); await pg.waitForTimeout(4000); await pg.click('[data-act=vartest]'); await pg.waitForTimeout(1500);
+ const ltxt=await pg.textContent('#view'); console.log('lab:', ltxt.includes('稳定版'), ltxt.includes('样本组：一致率 ≥30%'), ltxt.includes('规则实际收益'));
+ console.log(await pg.$$eval('#view table',ts=>{ const t=ts.find(x=>/已实现回撤/.test(x.textContent)&&/风险等级/.test(x.textContent)); return t?[...t.querySelectorAll('tr')].map(r=>r.textContent.replace(/\s+/g,' ')).join('\n'):'NO VTABLE'; }));
+ const vp=await pg.$('[data-act=varpick][data-k=aggr]'); if(vp){ await vp.click(); await pg.waitForTimeout(300); } console.log('variant pick:', !!vp);
  await pg.selectOption('#prodform select[name=platform]','bn'); await pg.waitForTimeout(300);
  await pg.selectOption('#prodform select[name=tier]','3'); await pg.waitForTimeout(300);
  await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);

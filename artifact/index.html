@@ -415,6 +415,13 @@ function metrics(segs, trades, fees, fund){
   const m={total_return:tot-1, cagr:days>0&&tot>0?tot**(365/days)-1:-1, max_drawdown:mdd, sharpe:sd>0?mean/sd*Math.sqrt(365):0, trades:trades.length,
     win_rate:trades.length?wins.length/trades.length:null, profit_factor:trades.length?(gl>0?gw/gl:null):null, avg_hold_bars:trades.length?trades.reduce((a,t)=>a+t.bars,0)/trades.length:null, buy_hold:bh-1, days};
   if(fees!=null){ m.fees=fees; m.funding=fund; }
+  /* SOP 5.2 指标包：Sortino、已实现 / 未实现回撤、回撤谷底时间、单笔最大盈亏、持仓时间占比、平均杠杆、总成交额、手续费占比 */
+  const dn=rets.filter(r=>r<0), dsd=dn.length?Math.sqrt(dn.reduce((a,r)=>a+r*r,0)/rets.length):0; m.sortino=dsd>0?mean/dsd*Math.sqrt(365):0;
+  let trough=null, wpk=-1, wmdd=0; for(const c of segs){ let pk=c[0].eq; for(const pt of c){ pk=Math.max(pk,pt.eq); const d=pk>0?pt.eq/pk-1:-1; if(d<wmdd){ wmdd=d; trough=pt.t; } } } m.mdd_t=trough;
+  const eq0=segs.length&&segs[0].length?segs[0][0].eq:0; let rq=eq0, rpk=eq0, rmdd=0; trades.slice().sort((a,b)=>a.exit_t-b.exit_t).forEach(t=>{ rq+=t.pnl; rpk=Math.max(rpk,rq); if(rpk>0) rmdd=Math.min(rmdd,rq/rpk-1); }); m.realized_mdd=rmdd;
+  m.max_win=trades.length?Math.max(...trades.map(t=>t.pnl)):null; m.max_loss=trades.length?Math.min(...trades.map(t=>t.pnl)):null;
+  const pts=segs.flat(), held=pts.filter(pt=>pt.pos); m.time_in_market=pts.length?held.length/pts.length:null; m.avg_leverage=held.length?held.reduce((a,pt)=>a+Math.abs(pt.pos),0)/held.length:0;
+  m.turnover=trades.reduce((a,t)=>a+(t.events||[]).reduce((b,e)=>b+(e.qty||0)*(e.px||0),0),0); if(fees!=null&&eq0>0) m.fee_pct=fees/eq0;
   return m;
 }
 return {FEATURES, features, validate, run, metrics, DAY, dayOf, check, cond};
@@ -1222,12 +1229,22 @@ function btChart(res){
   const nx=5, xt=Array.from({length:nx},(_,i)=>t0+(t1-t0)*i/(nx-1)).map(t=>'<text x="'+x(t).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle" font-size="11" fill="var(--mute)">'+isoDay(t).slice(0,7)+'</text>').join('');
   return '<figure style="margin:12px 0 0"><svg viewBox="0 0 '+W+' '+H+'" width="100%" role="img" aria-label="策略权益与买入持有对比">'+band+yt+xt+'<path d="'+path('bh')+'" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/><path d="'+path('eq')+'" fill="none" stroke="var(--acc)" stroke-width="2"/></svg><figcaption class="small mute row" style="gap:16px"><span><b style="color:var(--acc)">━</b> 策略权益</span><span><b style="color:var(--mute)">┅</b> 买入持有 '+esc(res.asset)+'</span></figcaption></figure>';
 }
+/* SOP 5.3：不判通过 / 不通过，只给风险提示 */
+function btHints(res){ const f=res.metrics.full, o=res.metrics.out_sample, h=[];
+  if(!f.trades) h.push('当前规则在回测期未产生信号，无法评估。建议重新检查规则或补充上传资料。');
+  else { if(f.trades<20) h.push('交易样本较少（'+f.trades+' 笔），统计结果参考性有限。'); if(o&&o.total_return<0) h.push('样本外为负收益，建议仅做纸面测试或补充资料。'); if((f.realized_mdd??f.max_drawdown)<-0.5) h.push('回撤较高，稳定版会尝试降低回撤。'); }
+  /* SOP 8：品种适配度 */
+  const D=typeof LAB!=='undefined'&&LAB.credData; if(D&&D.seg.length&&res.asset){ const n=D.seg.filter(x=>x.coin===res.asset).length, tot=D.seg.length, cnt={}; D.seg.forEach(x=>cnt[x.coin]=(cnt[x.coin]||0)+1); const main=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0][0];
+    if(!n) h.push('交易员历史未交易过 '+res.asset+'，规则迁移属于外推，可能失效，建议先纸面测试或小仓验证。'); else if(res.asset!==main&&(n<5&&n/tot<0.1)) h.push('交易员历史仅交易 '+res.asset+' '+n+' 笔，样本较少，规则适用性待验证。'); else if(res.asset!==main) h.push('该品种在交易员历史中占 '+Math.round(n/tot*100)+'%（'+n+' 笔），属于其常交易品种。'); }
+  else if(typeof credPrep==='function'&&S.p) credPrep();
+  return h.length?'<div class="banner err" style="margin-top:8px"><b>风险提示</b><ul class="small" style="margin:4px 0 0 16px">'+h.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div>':''; }
 function btMetrics(res){
   const m=res.metrics, cols=[['full','全周期'],['in_sample','记录期间'],['out_sample','记录期外']].filter(([k])=>m[k]);
-  const rows=[['总收益','total_return',v=>pct(v)],['年化收益','cagr',v=>pct(v)],['最大回撤','max_drawdown',v=>pct(v)],['夏普（年化）','sharpe',v=>v==null?'—':v.toFixed(2)],['交易次数','trades',v=>v??'—'],['胜率','win_rate',v=>pct(v,0)],['盈亏比（总盈利 / 总亏损）','profit_factor',v=>v==null?'—':v.toFixed(2)],['平均持仓天数','avg_hold_bars',v=>v==null?'—':v.toFixed(1)],['同期买入持有','buy_hold',v=>pct(v)],['天数','days',v=>v]];
+  const n2=v=>v==null?'—':v.toFixed(2), money=v=>v==null?'—':fmtN(Math.round(v));
+  const rows=[['总收益','total_return',v=>pct(v)],['年化收益','cagr',v=>pct(v)],['已实现最大回撤（按平仓结算）','realized_mdd',v=>v==null?'—':pct(v)],['未实现最大回撤（逐日盯市）','max_drawdown',v=>pct(v)],['回撤谷底日期','mdd_t',v=>v?isoDay(v):'—'],['Sharpe（年化）','sharpe',n2],['Sortino（年化）','sortino',n2],['交易笔数（轮）','trades',v=>v??'—'],['胜率','win_rate',v=>pct(v,0)],['Profit Factor（总盈利 / 总亏损）','profit_factor',n2],['单笔最大盈利','max_win',money],['单笔最大亏损','max_loss',money],['平均持仓天数','avg_hold_bars',v=>v==null?'—':v.toFixed(1)],['持仓时间占比','time_in_market',v=>v==null?'—':pct(v,0).replace('+','')],['平均杠杆（持仓期间）','avg_leverage',v=>v?v.toFixed(2)+' 倍':'—'],['总成交额','turnover',money],['手续费占初始资金','fee_pct',v=>v==null?'—':(v*100).toFixed(2)+'%'],['同期买入持有','buy_hold',v=>pct(v)],['天数','days',v=>v]];
   const tone=(k,v)=>k==='total_return'||k==='cagr'?(v>0?' style="color:var(--hi)"':v<0?' style="color:var(--lo)"':''):'';
   return '<div class="scroll"><table><thead><tr><th>指标</th>'+cols.map(([,l])=>'<th class="num">'+l+'</th>').join('')+'</tr></thead><tbody>'+rows.map(([l,k,f])=>'<tr><td>'+l+'</td>'+cols.map(([c])=>'<td class="num"'+tone(k,m[c][k])+'>'+esc(f(m[c][k]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+
-    '<p class="small mute" style="margin-top:6px">手续费合计 '+fmtN(Math.round(m.full.fees||0))+' · 资金费合计 '+fmtN(Math.round(m.full.funding||0))+'（正数 = 支出）'+(res.liquidated?' · <b style="color:var(--lo)">账户被强平</b>':'')+'</p>';
+    btHints(res)+'<p class="small mute" style="margin-top:6px">手续费合计 '+fmtN(Math.round(m.full.fees||0))+' · 资金费合计 '+fmtN(Math.round(m.full.funding||0))+'（正数 = 支出）'+(res.liquidated?' · <b style="color:var(--lo)">账户被强平</b>':'')+'</p>';
 }
 function btTrades(res){
   const ts=res.trades||[]; if(!ts.length) return '<p class="mute small" style="margin-top:10px">区间内没有触发任何交易。可以放宽开仓条件后再试。</p>';
@@ -1445,9 +1462,12 @@ function labCoverage(st, acts){ const c=S.bt.ctx, F=c.F||(c.F=BT.features(c.bars
   const is=c.base.is_start, ie=c.base.is_end; const act={entry:{long:new Set(),short:new Set()}, exit:{long:new Set(),short:new Set()}};
   acts.seg.forEach(s=>{ act.entry[s.side].add(s.open); if(s.close) act.exit[s.side].add(s.close); }); acts.days.forEach(d=>act[d.add?'entry':'exit'][d.side].add(d.day));
   const out={}; labGroups(st).forEach(g=>{ const sides=g.side?[g.side]:['long','short'].filter(k=>(st[k]||{}).enabled); const set=new Set(sides.flatMap(k=>[...act[g.role][k]])); const cnd=g.cond.all||g.cond.any?g.cond:{all:[g.cond]};
-    const o=out[g.label]||(out[g.label]={hit:0,n:0}); let prev=false;
+    const o=out[g.label]||(out[g.label]={hit:0,n:0,dp:0,dpHit:0}); let prev=false;
+    /* 触发占比 = 决策点里条件成立的比例：交易员每个动作日，看前一日（容差 ±1 天）收盘条件是否成立 */
+    const idx=c.idx||(c.idx=new Map(c.bars.map((b,i)=>[isoDay(b.t),i])));
+    [...set].forEach(d=>{ const t=Date.parse(d+'T00:00:00Z'); if((is&&t<is-864e5)||(ie&&t>ie)) return; o.dp++; if([-2,-1,0].some(k=>{ const i=idx.get(isoDay(t+k*864e5)); return i!=null&&BT.check(cnd,F[i]); })) o.dpHit++; });
     c.bars.forEach((b,i)=>{ if((is&&b.t<is)||(ie&&b.t>ie)){ prev=false; return; } const on=BT.check(cnd,F[i]); if(on&&!prev){ o.n++; if([0,1,2].some(k=>set.has(isoDay(b.t+k*864e5)))) o.hit++; } prev=on; }); });
-  Object.values(out).forEach(o=>o.v=o.n?o.hit/o.n:null); return out; }
+  Object.values(out).forEach(o=>{ o.v=o.n?o.hit/o.n:null; o.share=o.dp?o.dpHit/o.dp:null; }); return out; }
 /* 每条规则的证据指标：证据可信度（平均分）、言行一致率（实盘证据 + 与实盘一致的言论，占全部证据的比例） */
 function labRuleStats(labels){ const rules=new Map(((S.rules&&S.rules.rules)||[]).map(r=>[r.id,r])), items=new Map(allItems().map(i=>[i.id,i])); const out={};
   labels.forEach(l=>{ const r=rules.get(l); if(!r){ out[l]={missing:true}; return; } const ev=r.evidence.map(id=>items.get(id)).filter(Boolean); if(!ev.length){ out[l]={score:null, consist:null, n:0, rule:r}; return; }
@@ -1459,36 +1479,63 @@ function labAttr(r, cap){ const lab=s=>{ const m=String(s||'').match(/\b(R\d+)\b
   (r.trades||[]).forEach(t=>{ put(lab(t.entry_reason),'开仓',t); const ex=lab(t.reason); if(ex&&ex!==lab(t.entry_reason)) put(ex,'离场',t); });
   Object.entries(out).forEach(([l,o])=>{ o.ret=o.pnl/cap; o.adj=o.n>=3?labClamp(Math.round(o.ret*100/2),-15,15):0; }); return out; }
 
-/* ---------- 五1 版本：标准 / 稳定 / 激进 ---------- */
-const VARIANTS={std:{name:'标准版', size:1, lev:1, stop:1, tp:1, halt:1, note:'按蒸馏出的参数原样执行'}, stable:{name:'稳定版', size:0.6, lev:0.67, stop:0.7, tp:0.8, halt:0.6, note:'仓位、杠杆打折，止损收紧，停机线更早，目标是降低回撤'}, aggr:{name:'激进版', size:1.5, lev:1.5, stop:1.3, tp:1.4, halt:1.4, note:'仓位、杠杆放大，止损放宽，目标是提高收益，回撤也会变大'}};
-function variantParams(k){ return Object.assign({}, VARIANTS[k], ((S.bt.varCfg||{})[k])||{}); }
-function applyVariant(st, v){ const s=labClone(st); ['long','short'].forEach(k=>{ const x=s[k]; if(x&&x.size_per_tranche) x.size_per_tranche=+(x.size_per_tranche*v.size).toFixed(4); });
-  s.risk=s.risk||{}; s.risk.max_leverage=+labClamp((+s.risk.max_leverage||1)*v.lev,0.5,5).toFixed(2);
-  if(s.exit){ if(s.exit.stop_loss) s.exit.stop_loss=+(s.exit.stop_loss*v.stop).toFixed(4); if(s.exit.take_profit) s.exit.take_profit=+(s.exit.take_profit*v.tp).toFixed(4); }
-  return s; }
-function variantRisk(base, v){ const d=Object.assign({}, base.risk_doc||{}); if(d.max_leverage!=null) d.max_leverage=+labClamp(d.max_leverage*v.lev,0.5,5).toFixed(2); if(d.max_trade!=null) d.max_trade=Math.min(1,d.max_trade*v.size); ['halt_drawdown','halt_loss','daily_loss'].forEach(k=>{ if(d[k]!=null) d[k]=Math.min(0.9,d[k]*v.halt); }); if(d.stop_loss!=null) d.stop_loss=d.stop_loss*v.stop; return d; }
-function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回测。','err'); const out={};
-  Object.keys(VARIANTS).forEach(k=>{ const v=variantParams(k); const r=labRun(applyVariant(c.st2,v), {risk_doc:variantRisk(c.base,v)}); out[k]=Object.assign(labSeg(r),{params:v}); });
-  S.bt.variants={at:Date.now(), skillV:S.bt.skillV, rows:out}; btSave(); render(); }
-function variantMd(){ const pick=S.bt&&S.bt.varPick; if(!pick||pick==='std') return ''; const v=variantParams(pick);
-  return '## 版本参数：'+v.name+'\n\n本 Skill 以'+v.name+'运行：在下面各条规则给出的数值基础上，每批仓位 × '+v.size+'，杠杆上限 × '+v.lev+'，止损幅度 × '+v.stop+'，止盈幅度 × '+v.tp+'，风控文档里的单日亏损 / 停机线 × '+v.halt+'（'+v.note+'）。\n'; }
-function variantPanel(){ const b=S.bt, V=b.variants, has=!!b.ctx; let st0=null; try{ st0=b.strategy||(b.text?JSON.parse(b.text):null); }catch(_){}
-  const rdl=rdEff().g.max_leverage, baseLev=st0?Math.min(+((st0.risk||{}).max_leverage)||3, rdl||99):null, basePer=st0?Math.max(0,...['long','short'].map(k=>(st0[k]||{}).enabled?+(st0[k].size_per_tranche||0):0)):null;
-  const row=(k)=>{ const x=V&&V.rows[k], v=variantParams(k), pick=(b.varPick||'std')===k; return '<tr'+(pick?' style="background:var(--panel2)"':'')+'><td><b>'+v.name+'</b>'+(pick?' <span class="tag hi">已产出</span>':'')+'<div class="small mute">'+esc(v.note)+'</div></td>'+
-    ['size','lev','stop','halt'].map(p=>'<td class="num">'+(k==='std'?'×1':'<input data-varp="'+k+'.'+p+'" type="number" step="0.05" min="0.1" max="3" value="'+v[p]+'" style="width:64px">')+'</td>').join('')+'<td class="num">'+(baseLev?(+labClamp(baseLev*v.lev,0.5,5).toFixed(2))+' 倍':'—')+'</td><td class="num">'+(basePer?Math.round(basePer*v.size*100)+'%':'—')+'</td>'+
-    (x?['ret','ins','oos','mdd'].map(m=>'<td class="num" style="color:'+(m==='mdd'?'inherit':x[m]>0?'var(--hi)':x[m]<0?'var(--lo)':'inherit')+'">'+(x[m]==null?'—':pct(x[m]))+'</td>').join('')+'<td class="num">'+x.trades+'</td>':'<td colspan="5" class="small mute">未运行，点右上角按钮</td>')+
-    '<td>'+(x&&!pick?'<button class="sm" data-act="varpick" data-k="'+k+'">产出这一版</button>':'')+'</td></tr>'; };
-  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>版本：标准版 → 稳定版 / 激进版</h3><p class="small mute">先看标准版（蒸馏出的参数原样执行）的回测，再按需要调参数。“倍数”是相对标准版的调整系数，不是杠杆本身：标准版 ×1 就是用策略自己的杠杆，稳定版杠杆倍数 0.67 表示杠杆上限打到标准版的 0.67 倍；实际数值见“杠杆上限”“每批仓位”两列（杠杆上限已受风控文档约束）。稳定版降低回撤，激进版提高收益。只调仓位、杠杆、止损、风控停机线这几个数，规则本身不变，也不会展示给用户。选中的版本会写进 Skill 的“版本参数”一节。</p></div>'+
-    '<button class="sm'+(V?'':' pri')+'" data-act="varrun"'+(has?'':' disabled')+'>'+(V?'重新对比':'生成三个版本并回测')+'</button></div>'+
-    (has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>')+
-    '<div class="scroll" style="margin-top:8px"><table><thead><tr><th>版本</th><th class="num">仓位倍数</th><th class="num">杠杆倍数</th><th class="num">止损倍数</th><th class="num">停机线倍数</th><th class="num">杠杆上限</th><th class="num">每批仓位</th><th class="num">全周期</th><th class="num">记录期间</th><th class="num">记录期外</th><th class="num">最大回撤</th><th class="num">轮数</th><th></th></tr></thead><tbody>'+
-    ['std','stable','aggr'].map(row).join('')+'</tbody></table></div>'+(V&&V.skillV!==b.skillV?'<p class="small" style="color:var(--mid)">这组对比是按旧策略跑的，点“重新对比”更新。</p>':'')+'</div>'; }
+/* ---------- 三版本（SOP 6）：只动风控层，不改信号 ----------
+   样本划分：训练集 = 回测起点后第 1–9 个月，验证 = 第 10–12 个月，长周期 = 之后（只验证不调参）。
+   稳定版：杠杆缩放 0.5 / 0.75 / 1.0 × 止损收紧 1 / 0.8 / 0.6 × 熔断提前 1 / 0.7 / 0.5，训练集内找已实现回撤最低的一组，
+     约束：已实现回撤 ≤ 标准版 × 0.65、交易数 ≥ 标准版 60%、胜率 ≥ 标准版 − 5pp、样本外与标准版同向；无解输出最接近的一档并标注“未达目标”。
+   激进版：杠杆缩放 1.0 / 1.25 / 1.5 × 熔断放宽 1 / 1.3 / 1.6 × 连亏停机 +0 / +1 / +2，训练集内找收益最高的一组，
+     约束：已实现回撤 ≤ 标准版 × 1.5、交易数 ≥ 标准版 80%、样本外为正、成本翻倍仍为正；无解不提供。
+   杠杆一律整数倍，≤ min(5, 交易员原最大杠杆 × 2)。标准版回测负期望时不出稳定版 / 激进版。 */
+const VER_INFO={stable:{name:'稳定版', pos:'低回撤优先', risk:'低'}, std:{name:'标准版', pos:'不做改动', risk:null}, aggr:{name:'激进版', pos:'收益优先', risk:'高'}};
+function verSplit(c){ const s0=c.base.start_ms, m=30.44*864e5; return {train:[s0, s0+9*m], val:[s0+9*m, s0+12*m], long:[s0+12*m, Infinity]}; }
+function verSeg(r, rng){ const pts=r.curve.filter(p=>p.t>=rng[0]&&p.t<rng[1]); if(pts.length<2) return null; return BT.metrics([pts], r.trades.filter(t=>t.entry_t>=rng[0]&&t.entry_t<rng[1])); }
+function applyVer(st, rd, v, L0){ const s=labClone(st), d=Object.assign({}, rd||{}); if(!v) return {s, d};
+  ['long','short'].forEach(k=>{ const x=s[k]; if(x&&x.size_per_tranche) x.size_per_tranche=+(x.size_per_tranche*v.size).toFixed(4); });
+  s.risk=Object.assign({}, s.risk||{}, {max_leverage:v.lev}); if(s.risk.deleverage&&s.risk.deleverage.leverage_above) s.risk.deleverage=Object.assign({}, s.risk.deleverage, {leverage_above:v.lev});
+  if(s.exit&&s.exit.stop_loss) s.exit=Object.assign({}, s.exit, {stop_loss:+(s.exit.stop_loss*v.stop).toFixed(4)});
+  d.max_leverage=v.lev; if(d.max_trade!=null) d.max_trade=Math.min(1,d.max_trade*v.size); if(d.stop_loss!=null) d.stop_loss=d.stop_loss*v.stop;
+  ['halt_drawdown','halt_loss','daily_loss'].forEach(k=>{ if(d[k]!=null) d[k]=Math.min(0.9,d[k]*v.halt); }); if(d.max_consec_losses!=null) d.max_consec_losses=Math.max(1,d.max_consec_losses+(v.consec||0));
+  return {s, d}; }
+function verEval(c, v, L0, sp, costMul){ const {s,d}=applyVer(c.st2, c.base.risk_doc, v, L0); const cm=costMul||1;
+  const r=BT.run(c.bars, c.fund, s, Object.assign({}, c.base, c.costs, {risk_doc:d, fee:c.costs.fee*cm, slippage:c.base.slippage*cm}));
+  const f=r.metrics.full, tr=verSeg(r, sp.train), va=verSeg(r, sp.val), lg=verSeg(r, sp.long);
+  return {v, full:{ret:f.total_return, rmdd:f.realized_mdd, mdd:f.max_drawdown, sharpe:f.sharpe, trades:f.trades, win:f.win_rate, hold:f.avg_hold_bars, fee:f.fee_pct, lev:f.avg_leverage}, train:tr, val:va, long:lg, oos:[va,lg].filter(Boolean).reduce((a,m)=>a*(1+m.total_return),1)-1}; }
+function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回测。','err'); S.busy='正在搜索稳定版 / 激进版参数'; render();
+  setTimeout(()=>{ try{ const sp=verSplit(c), L0=Math.max(1,+((c.st2.risk||{}).max_leverage)||1), cap=Math.min(5, Math.max(1, Math.floor(L0*2)));
+    const std=verEval(c, null, L0, sp), out={std:Object.assign(std,{status:'ok'})};
+    const T=std.train||{}, dd=x=>Math.abs((x&&(x.realized_mdd??x.max_drawdown))||0), sign=x=>Math.sign(x||0);
+    if(std.full.ret<=0||!std.full.trades){ out.stable={status:'none', why:'标准版回测为负期望，按规则不出稳定版 / 激进版。建议补充资料或仅做纸面测试。'}; out.aggr=out.stable; }
+    else { const cand=[], ilev=x=>Math.min(cap, Math.max(1, Math.round(L0*x)));
+      [0.5,0.75,1].forEach(sc=>[1,0.8,0.6].forEach(stp=>[1,0.7,0.5].forEach(h=>{ if(sc===1&&stp===1&&h===1) return; cand.push(verEval(c,{lev:ilev(sc), size:sc, stop:stp, halt:h, consec:0, scale:sc}, L0, sp)); })));
+      const okS=x=>x.train&&dd(x.train)<=dd(T)*0.65&&x.train.trades>=(T.trades||0)*0.6&&(x.train.win_rate||0)>=(T.win_rate||0)-0.05&&sign(x.oos)===sign(std.oos);
+      const feas=cand.filter(okS).sort((a,b)=>dd(a.train)-dd(b.train)); const best=feas[0]||cand.filter(x=>x.train).sort((a,b)=>dd(a.train)-dd(b.train))[0];
+      out.stable=best?Object.assign(best,{status:feas.length?'ok':'miss', why:feas.length?'':'在搜索范围内没找到满足全部约束的组合（目标：回撤 ≤ 标准版 × 0.65，交易数 ≥ 60%，胜率不低于标准版 5pp 以上，样本外同向），这里给出回撤最低的一档，标注“未达目标”。'}):{status:'none', why:'训练集数据不足。'};
+      const ca=[]; [1,1.25,1.5].forEach(sc=>[1,1.3,1.6].forEach(h=>[0,1,2].forEach(cs=>{ if(sc===1&&h===1&&cs===0) return; ca.push(verEval(c,{lev:ilev(sc), size:sc, stop:1, halt:h, consec:cs, scale:sc}, L0, sp)); })));
+      const okA=x=>x.train&&dd(x.train)<=dd(T)*1.5&&x.train.trades>=(T.trades||0)*0.8&&x.oos>0;
+      const fa=ca.filter(okA).sort((a,b)=>b.train.total_return-a.train.total_return).find(x=>verEval(c,x.v,L0,sp,2).full.ret>0);
+      out.aggr=fa?Object.assign(fa,{status:'ok'}):{status:'none', why:'没有组合同时满足：回撤 ≤ 标准版 × 1.5、交易数 ≥ 80%、样本外为正、成本翻倍后仍为正。数据暂未达标，不提供激进版。'}; }
+    out.std.riskLabel=Math.abs(std.full.rmdd||0)>0.3?'高':'中';
+    S.bt.variants={at:Date.now(), skillV:S.bt.skillV, rows:out, split:{train:sp.train.map(isoDay), val:sp.val.map(isoDay)}, L0, cap}; btSave(); }
+  catch(e){ console.error(e); note('版本搜索失败：'+(e.message||e),'err'); } finally{ S.busy=null; render(); } }, 30); }
+function verPicked(){ const p=S.bt&&S.bt.varPick; return Array.isArray(p)?p:p?[p]:['std']; }
+function variantMd(k){ const V=S.bt&&S.bt.variants; const key=k||verPicked().find(x=>x!=='std'); if(!key||key==='std'||!V||!V.rows[key]||!V.rows[key].v) return ''; const v=V.rows[key].v, I=VER_INFO[key];
+  return '## 版本参数：'+I.name+'（风险层已调整，非交易员原规则）\n\n本 Skill 包以'+I.name+'运行，信号规则与标准版相同，只调整风控层：最大杠杆 '+v.lev+' 倍（整数）；每批仓位 × '+v.size+'；止损幅度 × '+v.stop+'；风控文档的单日亏损 / 停机线 × '+v.halt+(v.consec?'；连亏停机次数 +'+v.consec:'')+'。'+(V.rows[key].status==='miss'?'本版未达稳定版回撤目标。':'')+'\n'; }
+function variantPanel(){ const b=S.bt, V=b.variants, has=!!b.ctx, UM=userMode(), picked=verPicked();
+  const cell=v=>v==null?'—':pct(v), col=v=>v>0?'var(--hi)':v<0?'var(--lo)':'inherit';
+  const row=k=>{ const x=V&&V.rows[k], I=VER_INFO[k]; if(!x) return ''; if(x.status==='none') return '<tr><td><b>'+I.name+'</b><div class="small mute">'+I.pos+'</div></td><td colspan="10" class="small" style="color:var(--mid)">'+esc(x.why)+'</td><td></td></tr>';
+    const f=x.full, risk=k==='std'?x.riskLabel:I.risk, on=picked.includes(k);
+    return '<tr'+(on?' style="background:var(--panel2)"':'')+'><td><b>'+I.name+'</b>'+(x.status==='miss'?' <span class="tag lo">未达目标</span>':'')+'<div class="small mute">'+I.pos+'</div>'+(!UM&&x.v?'<div class="small mute">杠杆 '+x.v.lev+' 倍 · 仓位 ×'+x.v.size+' · 止损 ×'+x.v.stop+' · 熔断 ×'+x.v.halt+(x.v.consec?' · 连亏 +'+x.v.consec:'')+'</div>':'')+'</td>'+
+      '<td class="num" style="color:'+col(f.ret)+'">'+cell(f.ret)+'</td><td class="num">'+cell(f.rmdd)+'</td><td class="num">'+cell(f.mdd)+'</td><td class="num">'+(f.sharpe||0).toFixed(2)+'</td><td class="num">'+f.trades+'</td><td class="num">'+pct(f.win,0)+'</td><td class="num">'+(f.hold==null?'—':f.hold.toFixed(1)+' 天')+'</td><td class="num">'+(f.fee==null?'—':(f.fee*100).toFixed(2)+'%')+'</td><td class="num" style="color:'+col(x.oos)+'">'+cell(x.oos)+'</td><td>'+risk+'</td>'+
+      '<td><label class="small row" style="gap:4px"><input type="checkbox" data-act="varpick" data-k="'+k+'"'+(on?' checked':'')+'> 选用</label></td></tr>'; };
+  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>三版本：稳定版 / 标准版 / 激进版</h3><p class="small mute">三个版本默认共用同一套信号逻辑，只在风险控制层不同；不存在同时高收益、低回撤的版本。具体参数已封装，不在界面展示。'+(V&&V.split?'训练集 '+V.split.train[0]+' → '+V.split.train[1]+'（只在这里调参），样本外 = 之后全部（只验证）。':'')+'可多选，每个选中的版本生成一个独立的 Skill 包。</p></div>'+
+    '<button class="sm'+(V?'':' pri')+'" data-act="varrun"'+(has&&!S.busy?'':' disabled')+'>'+(V?'重新生成':'生成三个版本')+'</button></div>'+(has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>')+
+    (V?'<div class="scroll" style="margin-top:8px"><table><thead><tr><th>版本</th><th class="num">总收益</th><th class="num">已实现回撤</th><th class="num">未实现回撤</th><th class="num">Sharpe</th><th class="num">交易笔数</th><th class="num">胜率</th><th class="num">平均持仓</th><th class="num">手续费占比</th><th class="num">样本外</th><th>风险等级</th><th></th></tr></thead><tbody>'+['stable','std','aggr'].map(row).join('')+'</tbody></table></div>'+(V.skillV!==b.skillV?'<p class="small" style="color:var(--mid)">这组是按旧策略生成的，点“重新生成”更新。</p>':''):'')+'</div>'; }
 
 /* ---------- 三1 变量对照：每次只改一个筛选阈值，其他不变 ---------- */
 /* IF-THEN 打分：证据可信度 ≥ 60 且言行一致率 ≥ 50%，并且回测归因不为负 */
 const labScored=m=>m.score!=null&&m.score>=60&&m.consist!=null&&m.consist>=0.5&&m.perf>=0;
-const LAB_GROUPS=[['base','不筛选（标准版）',m=>true],['g0','样本组：覆盖率 ≥30%',m=>m.cover!=null&&m.cover>=0.3],['g2','对照组：覆盖率 ≥50%',m=>m.cover!=null&&m.cover>=0.5],['g3','对照组：覆盖率 ≥30% + IF-THEN 打分',m=>m.cover!=null&&m.cover>=0.3&&labScored(m)],['g4','对照组：覆盖率 ≥50% + IF-THEN 打分',m=>m.cover!=null&&m.cover>=0.5&&labScored(m)]];
-const LAB_VARS=[['cover','覆盖率 ≥',[0.1,0.3,0.5,0.7],v=>Math.round(v*100)+'%'],['score','证据可信度 ≥',[50,60,70,80],v=>v+' 分'],['consist','言行一致率 ≥',[0.25,0.5,0.8,1],v=>Math.round(v*100)+'%'],['perf','回测归因调整 ≥',[-5,0,5],v=>(v>0?'+':'')+v]];
+const LAB_GROUPS=[['base','不筛选（标准版）',m=>true],['g0','样本组：一致率 ≥30%',m=>m.cover!=null&&m.cover>=0.3],['g2','对照组：一致率 ≥50%',m=>m.cover!=null&&m.cover>=0.5],['g3','对照组：一致率 ≥30% + IF-THEN 打分',m=>m.cover!=null&&m.cover>=0.3&&labScored(m)],['g4','对照组：一致率 ≥50% + IF-THEN 打分',m=>m.cover!=null&&m.cover>=0.5&&labScored(m)]];
+const LAB_VARS=[['cover','一致率 ≥',[0.1,0.3,0.5,0.7],v=>Math.round(v*100)+'%'],['score','证据可信度 ≥',[50,60,70,80],v=>v+' 分'],['consist','言行一致率 ≥',[0.25,0.5,0.8,1],v=>Math.round(v*100)+'%'],['perf','回测归因调整 ≥',[-5,0,5],v=>(v>0?'+':'')+v]];
 async function runVarTest(){ const c=S.bt.ctx; if(!c) return note('先运行一次回测。','err'); S.busy='正在做变量对照回测'; render(); await new Promise(r=>setTimeout(r,30));
   try{ const groups=labGroups(c.st2), labels=[...new Set(groups.map(g=>g.label))]; const st=labRuleStats(labels), acts=await labActs(S.bt.result.asset), cov=labCoverage(c.st2, acts), attr=labAttr(S.bt.result, c.base.capital);
     const metric={}; labels.forEach(l=>{ metric[l]={score:st[l]&&st[l].score, consist:st[l]&&st[l].consist, cover:acts.seg.length&&cov[l]?cov[l].v:null, perf:attr[l]?attr[l].adj:0}; });
@@ -1499,16 +1546,16 @@ async function runVarTest(){ const c=S.bt.ctx; if(!c) return note('先运行一�
   catch(e){ console.error(e); note('变量对照失败：'+(e.message||e),'err'); }
   finally{ S.busy=null; render(); } }
 function varTestPanel(){ const b=S.bt, V=b.vartest, has=!!b.ctx; const f2=v=>v==null?'—':pct(v).replace('+','');
-  const head='<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>变量对照回测</h3><p class="small mute">控制 Skill 的规则筛选阈值，每次只改一个变量，其他条件不变，看收益怎么变。覆盖率 = 遵守次数 ÷ 触发次数：记录期间这条规则成立的次数里，交易员当天或之后 2 天内真的按这个方向动手的比例（离场规则看减仓）。IF-THEN 打分 = 证据可信度 ≥60、言行一致率 ≥50%、回测归因不为负。言行一致率 = 实盘证据和与实盘一致的言论占这条规则全部证据的比例。回测归因调整 = 这条规则在标准版回测里实际赚亏换算的分数。</p></div>'+
+  const head='<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>变量对照回测</h3><p class="small mute">控制 Skill 的规则筛选阈值，每次只改一个变量，其他条件不变，看收益怎么变。一致率（原“覆盖率”）= 满足条件且动作一致的次数 ÷ 满足条件的次数：记录期间这条规则成立的次数里，交易员当天或之后 2 天内真的按这个方向动手的比例（离场规则看减仓）。≥30% 保留进入回测，&lt;30% 标记“疑似巧合”。触发占比 = 交易员的决策点里条件成立的比例。IF-THEN 打分 = 证据可信度 ≥60、言行一致率 ≥50%、回测归因不为负。言行一致率 = 实盘证据和与实盘一致的言论占这条规则全部证据的比例。回测归因调整 = 这条规则在标准版回测里实际赚亏换算的分数。</p></div>'+
     '<button class="sm'+(V?'':' pri')+'" data-act="vartest"'+(has&&!S.busy?'':' disabled')+'>'+(V?'重新运行':'运行变量对照')+'</button></div>'+(has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>');
   if(!V) return head+'</div>';
-  const mt='<details style="margin-top:8px"><summary class="small">每条规则的指标（交易员真实操作：'+V.acts.seg+' 个交易段、'+V.acts.days+' 个加减仓日）</summary><table><thead><tr><th>规则</th><th class="num">证据可信度</th><th class="num">言行一致率</th><th class="num">覆盖率</th><th class="num">回测归因调整</th></tr></thead><tbody>'+
-    V.labels.map(l=>{ const m=V.metric[l], cv=V.cov[l]; return '<tr><td>'+esc(l)+'</td><td class="num">'+(m.score==null?'—':Math.round(m.score))+'</td><td class="num">'+f2(m.consist)+'</td><td class="num">'+(cv?f2(cv.v)+' <span class="small mute">('+cv.hit+'/'+cv.n+')</span>':'—')+'</td><td class="num">'+(m.perf>0?'+':'')+m.perf+'</td></tr>'; }).join('')+'</tbody></table></details>';
+  const mt='<details style="margin-top:8px"><summary class="small">每条规则的指标（交易员真实操作：'+V.acts.seg+' 个交易段、'+V.acts.days+' 个加减仓日）</summary><table><thead><tr><th>规则</th><th class="num">证据可信度</th><th class="num">言行一致率</th><th class="num">触发占比</th><th class="num">一致率</th><th>判定</th><th class="num">回测归因调整</th></tr></thead><tbody>'+
+    V.labels.map(l=>{ const m=V.metric[l], cv=V.cov[l]; return '<tr><td>'+esc(l)+'</td><td class="num">'+(m.score==null?'—':Math.round(m.score))+'</td><td class="num">'+f2(m.consist)+'</td><td class="num">'+(cv&&cv.share!=null?f2(cv.share)+' <span class="small mute">('+cv.dpHit+'/'+cv.dp+')</span>':'—')+'</td><td class="num">'+(cv&&cv.v!=null?f2(cv.v)+' <span class="small mute">('+cv.hit+'/'+cv.n+')</span>':'—')+'</td><td class="small">'+(m.cover==null?'—':m.cover>=0.3?'保留':'疑似巧合')+'</td><td class="num">'+(m.perf>0?'+':'')+m.perf+'</td></tr>'; }).join('')+'</tbody></table></details>';
   let last=''; const rows=V.rows.map(x=>{ const sep=x.k!==last||x.k==='grp'; last=x.k; return '<tr'+(sep?' style="border-top:2px solid var(--line)"':'')+'><td>'+(sep?'<b>'+esc(x.name.replace(/ ≥$/,''))+'</b>':'')+'</td><td class="num">'+esc(x.th)+'</td><td class="small">'+(x.kept.length?esc(x.kept.join(' ')):'无')+'</td>'+
     (x.r?['ret','ins','oos','mdd'].map(m=>'<td class="num" style="color:'+(m==='mdd'?'inherit':x.r[m]>0?'var(--hi)':x.r[m]<0?'var(--lo)':'inherit')+'">'+(x.r[m]==null?'—':pct(x.r[m]))+'</td>').join('')+'<td class="num">'+x.r.trades+'</td>':'<td colspan="5" class="small mute">没有开仓规则通过筛选，不交易</td>')+'</tr>'; }).join('');
   return head+(V.skillV!==b.skillV?'<p class="small" style="color:var(--mid)">这组对照是按旧策略跑的，点“重新运行”更新。</p>':'')+mt+
     '<div class="scroll" style="margin-top:8px"><table><thead><tr><th>分组 / 变量</th><th class="num">阈值</th><th>保留的规则</th><th class="num">全周期</th><th class="num">记录期间</th><th class="num">记录期外</th><th class="num">最大回撤</th><th class="num">轮数</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-    '<p class="small mute" style="margin-top:6px">前 5 行对应熬鹰 SOP 4.2 的样本组 / 对照组；下面是单变量扫描。没有编号的条件组和止盈、止损、持仓到期、风控文档始终保留。'+(V.acts.seg?'交易员真实操作取自链上导入的交易段和金额最大的加减仓日，小额加减仓可能没算进去。':'没有链上交易记录，覆盖率无法计算，含覆盖率的组不交易。')+'</p></div>'; }
+    '<p class="small mute" style="margin-top:6px">前 5 行对应样本组 / 对照组；下面是单变量扫描。没有编号的条件组和止盈、止损、持仓到期、风控文档始终保留。'+(V.acts.seg?'交易员真实操作取自链上导入的交易段和金额最大的加减仓日，小额加减仓可能没算进去。':'没有链上交易记录，一致率无法计算，含一致率的组不交易。')+'</p></div>'; }
 
 /* ---------- 三2 规则收益归因 + Claude 结合 K 线复盘交易员操作 → 调整 If-Then 评分 ---------- */
 function rulePerf(id){ const p=S.rules&&S.rules.perf; if(!p) return null; const b=(p.bt||{})[id], a=(p.ai||{})[id]; if(!b&&!a) return null; return {bt:b||null, ai:a||null, adj:labClamp((b?b.adj:0)+(a?a.adj:0),-20,20)}; }
@@ -1544,45 +1591,65 @@ function perfPanel(){ const r=S.bt.result, c=S.bt.ctx; if(!r) return ''; const c
 
 document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act]'); if(!b||!S.bt) return; const a=b.dataset.act;
   if(a==='varrun') runVariants(); if(a==='vartest') runVarTest(); if(a==='perfwb') writeBackPerf(); if(a==='klrev') klineReview();
-  if(a==='varpick'){ S.bt.varPick=b.dataset.k; btSave(); note('已产出'+VARIANTS[b.dataset.k].name+'：第 6 步复制或下载的 Skill 会带上这一版的参数。','ok'); render(); } });
-document.addEventListener('change', ev=>{ const el=ev.target.closest&&ev.target.closest('[data-varp]'); if(!el||!S.bt) return; const [k,p]=el.dataset.varp.split('.'); S.bt.varCfg=S.bt.varCfg||{}; S.bt.varCfg[k]=Object.assign({}, S.bt.varCfg[k]||{}, {[p]:+el.value||VARIANTS[k][p]}); btSave(); });
+  if(a==='varpick'){ let cur=verPicked().slice(); const k=b.dataset.k; cur=cur.includes(k)?cur.filter(x=>x!==k):cur.concat([k]); if(!cur.length) cur=['std']; S.bt.varPick=cur; btSave(); render(); } });
 
-/* ---------- 一1 资料可信度：按熬鹰 SOP 的 5 个批次打分，满分 100 ----------
-   批次 1 仓位历史、2 交易记录：交易笔数、仓位记录、时间跨度、字段完整性、覆盖交易历史、覆盖时间
-   批次 3 方法论：自述规则清单、逐条验证结果、认知盲区表、隐性规则表
-   批次 4 推文 / 复盘：社交媒体交易复盘记录、言行一致率；批次 5 他人评价 */
-const CRED_FIELDS=[['开仓时间',/开仓时间|open.?time|entry.?time/i],['平仓时间',/平仓时间|close.?time|exit.?time/i],['方向',/方向|side|direction/i],['平仓盈亏',/盈亏|pnl|profit/i],['开仓价',/开仓(均)?价|entry.?price|open.?price/i],['平仓均价',/平仓(均)?价|exit.?price|close.?price/i],['已平仓量',/平仓量|最大持仓|数量|size|qty|quantity/i]];
-function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=files.filter(isTradeFile), hl=p.hl||[];
-  const fidT=new Set(trade.map(f=>f.id)), speech=items.filter(i=>!fidT.has(i.fid)&&evTier(i)[0]==='S'&&evTier(i)!=='S3');
-  const nFills=hl.reduce((a,x)=>a+(+x.nFills||0),0), nTradeItems=items.filter(i=>fidT.has(i.fid)&&i.kind==='交易').length;
-  const from=Math.min(...hl.map(x=>+x.from).filter(Boolean), ...trade.map(f=>Date.parse((f.ident||{}).start||'')).filter(Number.isFinite)), to=Math.max(...hl.map(x=>+x.to).filter(Boolean), ...trade.map(f=>Date.parse((f.ident||{}).end||'')).filter(Number.isFinite));
-  const span=Number.isFinite(from)&&Number.isFinite(to)&&to>from?(to-from)/864e5:0;
-  const head=trade.map(f=>f.api?'开仓时间 平仓时间 方向 盈亏 开仓均价 平仓均价 最大持仓':String((f.ident||{}).summary||'')+' '+String(f.head||'')).join(' ');
-  const fields=CRED_FIELDS.filter(([,re])=>re.test(head)).map(([n])=>n);
-  const capped=hl.some(x=>+x.nFills>=10000), rules=items.filter(i=>!fidT.has(i.fid)&&i.kind==='规则'&&isTrader(i));
-  const checked=speech.filter(i=>vsTrade(i)), blind=speech.filter(i=>vsTrade(i)==='不符'||i.status==='disputed'&&(i.disputeVsT||[]).length);
-  const tOnly=((S.rules&&S.rules.rules)||[]).filter(r=>{ const ev=r.evidence.map(id=>items.find(i=>i.id===id)).filter(Boolean); return ev.length&&ev.every(i=>evTier(i)[0]==='T'); });
-  const social=items.filter(i=>['B1','B2','B3'].includes(i.sub)&&isTrader(i)), others=items.filter(i=>evTier(i)==='S3');
-  const cons=checked.length?checked.filter(i=>vsTrade(i)==='一致').length/checked.length:null;
-  const r=(v,full)=>Math.max(0,Math.min(1,v/full));
-  const D=[
-    [1,'交易笔数',nFills?fmtN(nFills)+' 笔成交':nTradeItems?nTradeItems+' 条交易条目':'无',10,nFills?r(nFills,1000):r(nTradeItems,100),'≥1000 笔成交满分'],
-    [1,'仓位记录',files.some(f=>effSub(f)==='A2')?'有':'无',8,files.some(f=>effSub(f)==='A2')?1:0,'有仓位 / 资金记录满分'],
-    [1,'时间跨度',span?Math.round(span)+' 天':'无',10,r(span,365),'≥365 天满分'],
-    [2,'字段完整性',fields.length+'/7'+(fields.length<7&&trade.length?'（缺 '+CRED_FIELDS.filter(([n])=>!fields.includes(n)).map(([n])=>n).join('、')+'）':''),12,fields.length/7,'开仓时间、平仓时间、方向、平仓盈亏、开仓价、平仓均价、已平仓量'],
-    [2,'覆盖交易历史',!trade.length?'无':capped?'部分（接口只保留最近约 1 万笔）':'完整',8,!trade.length?0:capped?0.5:1,'拿到全部历史成交满分'],
-    [2,'覆盖时间',span?'截至 '+new Date(to).toISOString().slice(0,10):'无',8,span?r(730-(Date.now()-to)/864e5,730)*r(span,730):0,'近两年连续覆盖满分'],
-    [3,'方法论规则提取',[['自述规则',rules.length],['逐条验证',checked.length],['认知盲区',blind.length],['隐性规则',tOnly.length]].map(([n,v])=>n+' '+v).join(' · '),16,[rules.length,checked.length,blind.length,tOnly.length].filter(v=>v>0).length/4,'自述规则清单、逐条验证结果、认知盲区表、隐性规则表各占 1/4'],
-    [4,'社交媒体交易复盘',social.length+' 条',10,r(social.length,20),'≥20 条满分'],
-    [4,'言行一致率',cons==null?'未核对':Math.round(cons*100)+'%（'+checked.length+' 条已核对）',10,cons==null?0:cons,cons!=null&&cons<0.5?'低于 50%：推文不能作信号源，只作风格参考':'推文方向与实盘一致的比例'],
-    [5,'他人评价',others.length+' 条',8,r(others.length,5),'≥5 条满分']];
-  const total=Math.round(D.reduce((a,d)=>a+d[3]*d[4],0)); return {total, D, cons}; }
-const CRED_BATCH={1:'批次 1 · 仓位历史',2:'批次 2 · 交易记录',3:'批次 3 · 方法论',4:'批次 4 · 推文 / 复盘',5:'批次 5 · 他人评价'};
-function credPanel(){ const c=credScore(); let last=0; if(S.p.credTotal!==c.total){ S.p.credTotal=c.total; saveMeta(); }
-  return '<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>资料可信度 <span class="tag '+(c.total>=70?'hi':c.total>=40?'mid':'lo')+'">'+c.total+' / 100</span></h3><p class="small mute">按“先数据后文本”的 5 个批次打分：先看他怎么交易（仓位、成交），再听他怎么说（方法论、推文），最后看别人怎么评价。分数越低，生成的 Skill 越要谨慎使用。</p></div></div>'+
-    '<details style="margin-top:6px"><summary class="small">逐项得分</summary><table><thead><tr><th>批次</th><th>维度</th><th>实际</th><th class="num">得分</th><th>标准</th></tr></thead><tbody>'+
-    c.D.map(d=>{ const b=d[0]!==last?CRED_BATCH[d[0]]:''; last=d[0]; return '<tr><td class="small">'+esc(b)+'</td><td>'+esc(d[1])+'</td><td class="small">'+esc(d[2])+'</td><td class="num">'+(Math.round(d[3]*d[4]*10)/10)+' / '+d[3]+'</td><td class="small mute">'+esc(d[5])+'</td></tr>'; }).join('')+'</tbody></table></details></div>'; }
-function credLine(){ const c=credScore(); return '资料可信度：'+c.total+'/100（'+c.D.map(d=>d[1]+' '+Math.round(d[3]*d[4])+'/'+d[3]).join('，')+'）'+(c.cons!=null&&c.cons<0.5?'。言行一致率低于 50%，推文只作风格参考，不作信号源':''); }
+/* ---------- 资料评分与等级（SOP 2.2–2.4，满分 100） ----------
+   仓位笔数 20、时间跨度 10、字段完整 10、交易记录·仓位数覆盖 20、交易记录·时间覆盖 5、方法论·规则提取 15、推文/复盘·规则提取 12、他人评价 8。
+   数量类按锚点线性插值；规则提取按“没提 0 / 模糊 1 / 明确 3”。等级由分值和能力封顶共同决定，取更低者。 */
+function piecewise(x, A){ if(x<=A[0][0]) return A[0][1]; const L=A[A.length-1]; if(x>=L[0]) return L[1]; for(let i=1;i<A.length;i++){ const [x0,s0]=A[i-1], [x1,s1]=A[i]; if(x<=x1) return s0+(x-x0)/(x1-x0)*(s1-s0); } return L[1]; }
+const r1=v=>Math.round(v*10)/10;
+/* 仓位历史：链上导入的“交易段”（同一币种从开仓到归零）就是一笔仓位，各币种都算 */
+async function credPrep(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join(','); if(LAB.credData&&LAB.credData.key===key) return LAB.credData;
+  const seg=[]; let fills=0, ok=d=>/^\d{4}-\d{2}-\d{2}/.test(d);
+  for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A1')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec='';
+    const m=t.match(/本次共取到 (\d+) 笔/); if(m) fills+=+m[1];
+    for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 交易段（/.test(ln)?'seg':''; continue; } const c=ln.split(' | '); if(sec==='seg'&&c.length>=10&&ok(c[0])) seg.push({open:c[0].slice(0,10), close:ok(c[1])?c[1].slice(0,10):null, coin:c[2], side:/空/.test(c[3])?'short':'long', pnl:+String(c[10]||'').replace(/[^\d.-]/g,'')||0}); } }
+  LAB.credData={key, seg, fills}; return LAB.credData; }
+const RULE_CLS=[['dir','方向',r=>/方向|只做多|只做空|不做空|不做多|双边/.test(r.if+r.then)&&!/风控|回避/.test(r.kind)],['entry','入场',r=>/开仓/.test(r.kind)],['exit','出场',r=>/平仓/.test(r.kind)],['size','仓位',r=>/仓位/.test(r.kind)],['risk','风险',r=>/风控|回避/.test(r.kind)]];
+const SRC_M=['C1','C2'], SRC_T=['B1','B2','B3'];
+function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=files.filter(isTradeFile), D=LAB.credData||{seg:[],fills:0};
+  const byId=new Map(allItems().map(i=>[i.id,i])), rules=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,{ev:r.evidence.map(id=>byId.get(id)).filter(Boolean)}));
+  const hard=r=>r.gates&&r.gates.observable&&r.gates.executable&&r.gates.no_future;
+  /* 仓位：链上交易段；没有链上数据时用实盘交易条目近似 */
+  const nPos=D.seg.length||items.filter(i=>evTier(i)==='T1'&&i.kind==='交易').length;
+  const hlTo=Math.max(0,...(p.hl||[]).map(x=>+x.to||0)), opens=D.seg.map(x=>Date.parse(x.open)), closes=D.seg.map(x=>x.close?Date.parse(x.close):(hlTo||Date.parse(x.open)));
+  const days=D.seg.length?(Math.max(...closes)-Math.min(...opens))/864e5:((p.hl||[]).reduce((a,x)=>Math.max(a,(x.to-x.from)/864e5),0));
+  const api=trade.some(f=>f.api), head=trade.map(f=>String((f.ident||{}).summary||'')+' '+String(f.head||'')).join(' ');
+  const basic=[['开仓时间',/开仓时间|open.?time|entry.?time/i],['平仓时间',/平仓时间|close.?time|exit.?time/i],['方向',/方向|side|direction/i],['平仓盈亏',/盈亏|pnl|profit/i]], enh=[['开仓价',/开仓(均)?价|entry.?price|open.?price/i],['平仓均价',/平仓(均)?价|exit.?price|close.?price/i],['已平仓量',/平仓量|最大持仓|数量|size|qty|quantity/i]];
+  const hasB=api?basic.map(x=>x[0]):basic.filter(([,re])=>re.test(head)).map(x=>x[0]), hasE=api?enh.map(x=>x[0]):enh.filter(([,re])=>re.test(head)).map(x=>x[0]);
+  /* 交易记录（订单级）覆盖：链上数据的仓位本身由逐笔成交重建，覆盖 100% */
+  const cov=api?100:(files.some(f=>effSub(f)==='A1')&&nPos?Math.min(100,items.filter(i=>evTier(i)==='T1').length/nPos*100):0), tcov=api?100:cov;
+  const cls=(subs,list)=>list.map(([k,n,fn])=>{ const rs=rules.filter(r=>fn(r)&&r.ev.some(i=>subs.includes(i.sub))); const v=rs.some(hard)?3:rs.length?1:0; return {k,n,v,ids:rs.map(r=>r.id)}; });
+  const M=cls(SRC_M,RULE_CLS), T=cls(SRC_T,RULE_CLS.filter(([k])=>k!=='size'));
+  const nOther=items.filter(i=>evTier(i)==='S3').length;
+  const row=(name,full,score,actual,std)=>({name,full,score:r1(score),actual,std});
+  const rows=[
+    row('仓位笔数',20,nPos<30?0:piecewise(nPos,[[30,10],[50,15],[80,18],[120,20]]),nPos+' 笔','<30 笔数据不足；30→10，50→15，80→18，120→20'),
+    row('时间跨度',10,days<30?0:piecewise(days,[[30,3],[45,5],[60,7],[90,10]]),Math.round(days)+' 天','<30 天→0；30→3，45→5，60→7，90→10'),
+    row('字段完整',10,hasB.length<4?0:4+hasE.length*2,'基础 '+hasB.length+'/4，增强 '+hasE.length+'/3','基础 4 字段全有=4（缺一即数据不可用）+ 增强 3 字段×2'),
+    row('交易记录·仓位数覆盖',20,Math.min(nPos<5?5:20,piecewise(cov,[[0,0],[10,8],[30,15],[50,20]])),Math.round(cov)+'%'+(api?'（链上仓位由逐笔成交重建）':''),'0%→0，10%→8，30%→15，≥50%→20'),
+    row('交易记录·时间覆盖',5,tcov<30?0:piecewise(tcov,[[30,3],[50,5]]),Math.round(tcov)+'%','<30%→0，30%→3，≥50%→5'),
+    row('方法论·规则提取',15,M.reduce((a,x)=>a+x.v,0),M.map(x=>x.n+' '+['没提','模糊','','明确'][x.v]).join(' · '),'方向/入场/出场/仓位/风险 × (0/1/3)'),
+    row('推文/复盘·规则提取',12,T.reduce((a,x)=>a+x.v,0),T.map(x=>x.n+' '+['没提','模糊','','明确'][x.v]).join(' · '),'方向/入场/出场/风险 × (0/1/3)'),
+    row('他人评价',8,piecewise(nOther,[[0,0],[1,3],[3,6],[5,8]]),nOther+' 条','0→0，1→3，3→6，≥5→8')];
+  const total=r1(rows.reduce((a,x)=>a+x.score,0));
+  const blocked=nPos<30||hasB.length<4; const lvByScore=total<20?0:total<40?1:total<60?2:total<80?3:4; /* 0 数据不足 1 L0 2 L1 3 L2 4 L3 */
+  const anyRule=fn=>rules.some(r=>fn(r)&&hard(r)), cap=[]; let lv=blocked?0:lvByScore;
+  if(!blocked){ if(!anyRule(r=>/开仓|平仓/.test(r.kind))&&lv>2){ lv=2; cap.push('无法从任何来源得到入场 / 出场规则，封顶 L1'); }
+    const hasSay=items.some(i=>SRC_M.includes(i.sub)||SRC_T.includes(i.sub)); if(!hasSay&&lv>3){ lv=3; cap.push('方法论与推文/复盘均缺失，无法生成言行一致性 / 盲区，封顶 L2'); } }
+  const LV=['数据不足','L0 画像版','L1 方向版','L2 信号版','L3 完整版'];
+  const GAP=['当前仓位记录不足 30 笔（或基础字段缺失），无法生成画像。请补充至少 30 笔、跨度 30 天以上、含开/平仓时间、方向、平仓盈亏的仓位历史。','你已获得画像版。补充订单级成交记录（覆盖 ≥10%），可升级到方向版；补充方法论或推文/复盘（任一类），可升级到信号版。','补充订单级成交记录（覆盖 ≥30%），或补充方法论 / 推文/复盘（任一类）以覆盖入场/出场规则，可升级到可执行信号版。','补充方法论或推文/复盘（任一类）以补齐言行一致性与盲区，可升级到完整版；他人评价用于补充外部风险清单，缺失不影响等级。','数据完整，已生成完整版。'+(nOther?'':'外部评价缺失，风险清单仅基于数据生成。')];
+  const DELIV=['数据体检报告 + 缺口清单','定量画像','定量画像 + 方向规则 + 基础风控','L1 + 入场 / 出场规则 + 回测证明（标准版）','L2 + 言行一致性 + 风险清单 + 诚实边界'];
+  return {total, rows, lv, level:LV[lv], gap:GAP[lv], deliv:DELIV[lv], cap, blocked, nPos, M, T, noOthers:!nOther}; }
+function credPanel(){ if(!LAB.credData||!String(LAB.credData.key).startsWith(S.pid+'|')||LAB.credData.key!==S.pid+'|'+(S.p.files||[]).map(f=>f.id).join(',')){ credPrep().then(()=>render()); return '<div class="panel"><h3>资料评分</h3><p class="small mute">正在计算…</p></div>'; }
+  const c=credScore(); if(S.p.credTotal!==c.total||S.p.credLevel!==c.level){ S.p.credTotal=c.total; S.p.credLevel=c.level; saveMeta(); }
+  const tone=c.lv>=4?'hi':c.lv>=2?'mid':'lo';
+  return '<div class="panel"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h3>资料评分 <span class="tag '+tone+'">'+c.total.toFixed(1)+' / 100 · '+esc(c.level)+'</span></h3><p class="small mute">按 SOP 2.2 计分、2.3 定级：等级由分值和能力覆盖共同决定，取更低者。缺资料只扣分降级，不阻断（仓位历史 &lt;30 笔或基础 4 字段缺失除外）。</p></div></div>'+
+    '<div class="banner'+(c.lv>=4?'':' err')+'" style="margin-top:8px"><b>可交付：</b>'+esc(c.deliv)+'<br>'+esc(c.gap)+(c.cap.length?'<br><b>能力封顶：</b>'+esc(c.cap.join('；')):'')+'</div>'+
+    '<details style="margin-top:6px"><summary class="small">分数明细</summary><table><thead><tr><th>维度</th><th>实际</th><th class="num">得分</th><th>锚点 / 计分</th></tr></thead><tbody>'+
+    c.rows.map(d=>'<tr><td>'+esc(d.name)+'</td><td class="small">'+esc(d.actual)+'</td><td class="num">'+d.score.toFixed(1)+' / '+d.full+'</td><td class="small mute">'+esc(d.std)+'</td></tr>').join('')+'</tbody></table>'+
+    '<p class="small mute" style="margin-top:4px">规则提取按第 5 步生成的规则判断：某类规则引用了该来源的证据且通过硬门槛 = 明确（3），有但没过门槛 = 模糊（1），没有 = 没提（0）。方法论 = C1 视频/文章、C2 教学课程；推文/复盘 = B1–B3。时区统一按 UTC。</p></details></div>'; }
+function credLine(){ const c=credScore(); return '资料评分：'+c.total.toFixed(1)+'/100，等级 '+c.level+'（'+c.rows.map(d=>d.name+' '+d.score+'/'+d.full).join('，')+'）'+(c.noOthers?'；无外部评价':''); }
 
 /* ---------- 二1 用户视图：IF-THEN 和规则完全不透出，防止用户照着规则自己下单（跳单） ---------- */
 function userMode(){ try{ return localStorage.getItem('wb_user_mode')==='1'; }catch(_){ return false; } }
@@ -1711,7 +1778,8 @@ document.addEventListener('click', async ev=>{
   if(a==='skill') return buildSkill();
   if(a==='skillcur'){ S.p.skillCur=+v; await saveMeta(); note('当前使用 Skill V'+v+'。'+(+v<S.skills[S.skills.length-1].v?'回测页会提示策略需要按这个版本重新翻译。':''),'ok'); return render(); }
   if(a==='copy'){ const s=curSkill(); try{ await navigator.clipboard.writeText(skillWithRisk(s.md)+s.report); note('已复制到剪贴板。','ok'); }catch(_){ note('浏览器不允许复制，请手动选中文本复制。','err'); } return; }
-  if(a==='download'){ const s=curSkill(); try{ await S.dl.save({filename:'SKILL-'+(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_')+'-v'+s.v+'.md', data:skillWithRisk(s.md)+s.report}); }catch(e){ note('下载没有完成。','err'); } return; }
+  if(a==='download'){ const s=curSkill(), nm=(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_'); const vs=(typeof verPicked==='function'&&S.bt)?verPicked():['std'];
+    try{ for(const k of vs){ const md=k==='std'?skillWithRisk(s.md.replace(/## 版本参数：[\s\S]*?(?=\n## )/,'')):skillWithRisk(variantMd(k)+'\n'+s.md); await S.dl.save({filename:'SKILL-'+nm+'-v'+s.v+(k==='std'?'':'-'+k)+'.md', data:(k==='std'?md.replace(/## 版本参数：[^\n]*\n\n[^\n]*\n/,''):md)+s.report}); } }catch(e){ note('下载没有完成。','err'); } return; }
 });
 document.addEventListener('change', async ev=>{
   const t=ev.target; if(t.id==='psel'){ if(t.value) openProject(t.value); return; }
