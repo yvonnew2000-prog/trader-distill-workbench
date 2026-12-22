@@ -89,7 +89,7 @@ function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回
 function verPicked(){ const p=S.bt&&S.bt.varPick; return Array.isArray(p)?p:p?[p]:['std']; }
 function variantMd(k){ const V=S.bt&&S.bt.variants; const key=k||verPicked().find(x=>x!=='std'); if(!key||key==='std'||!V||!V.rows[key]||!V.rows[key].v) return ''; const v=V.rows[key].v, I=VER_INFO[key];
   return '## 版本参数：'+I.name+'（风险层已调整，非交易员原规则）\n\n本 Skill 包以'+I.name+'运行，信号规则与标准版相同，只调整风控层：最大杠杆 '+v.lev+' 倍（整数）；每批仓位 × '+v.size+'；止损幅度 × '+v.stop+'；风控文档的单日亏损 / 停机线 × '+v.halt+(v.consec?'；连亏停机次数 +'+v.consec:'')+'。'+(V.rows[key].status==='miss'?'本版未达稳定版回撤目标。':'')+'\n'; }
-function variantPanel(){ const b=S.bt, V=b.variants, has=!!b.ctx, UM=userMode(), picked=verPicked();
+function variantPanel(){ const b=S.bt; if(b.variants&&!(b.variants.rows&&b.variants.rows.std&&b.variants.rows.std.full)) b.variants=null; /* 旧版格式作废，需重新生成 */ const V=b.variants, has=!!b.ctx, UM=userMode(), picked=verPicked();
   const cell=v=>v==null?'—':pct(v), col=v=>v>0?'var(--hi)':v<0?'var(--lo)':'inherit';
   const row=k=>{ const x=V&&V.rows[k], I=VER_INFO[k]; if(!x) return ''; if(x.status==='none') return '<tr><td><b>'+I.name+'</b><div class="small mute">'+I.pos+'</div></td><td colspan="10" class="small" style="color:var(--mid)">'+esc(x.why)+'</td><td></td></tr>';
     const f=x.full, risk=k==='std'?x.riskLabel:I.risk, on=picked.includes(k);
@@ -114,7 +114,7 @@ async function runVarTest(){ const c=S.bt.ctx; if(!c) return note('先运行一�
     S.bt.vartest={at:Date.now(), skillV:S.bt.skillV, labels, metric, cov, acts:{seg:acts.seg.length, days:acts.days.length}, rows}; await btSave(); }
   catch(e){ console.error(e); note('变量对照失败：'+(e.message||e),'err'); }
   finally{ S.busy=null; render(); } }
-function varTestPanel(){ const b=S.bt, V=b.vartest, has=!!b.ctx; const f2=v=>v==null?'—':pct(v).replace('+','');
+function varTestPanel(){ const b=S.bt; if(b.vartest&&!(b.vartest.rows||[]).some(x=>x.k==='grp')) b.vartest=null; const V=b.vartest, has=!!b.ctx; const f2=v=>v==null?'—':pct(v).replace('+','');
   const head='<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>变量对照回测</h3><p class="small mute">控制 Skill 的规则筛选阈值，每次只改一个变量，其他条件不变，看收益怎么变。一致率（原“覆盖率”）= 满足条件且动作一致的次数 ÷ 满足条件的次数：记录期间这条规则成立的次数里，交易员当天或之后 2 天内真的按这个方向动手的比例（离场规则看减仓）。≥30% 保留进入回测，&lt;30% 标记“疑似巧合”。触发占比 = 交易员的决策点里条件成立的比例。IF-THEN 打分 = 证据可信度 ≥60、言行一致率 ≥50%、回测归因不为负。言行一致率 = 实盘证据和与实盘一致的言论占这条规则全部证据的比例。回测归因调整 = 这条规则在标准版回测里实际赚亏换算的分数。</p></div>'+
     '<button class="sm'+(V?'':' pri')+'" data-act="vartest"'+(has&&!S.busy?'':' disabled')+'>'+(V?'重新运行':'运行变量对照')+'</button></div>'+(has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>');
   if(!V) return head+'</div>';

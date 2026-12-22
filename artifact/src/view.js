@@ -309,6 +309,8 @@ function mktPanel(){
     '<button class="sm'+(has?'':' pri')+'" data-act="mktfetch"'+(S.busy?' disabled':'')+'>从 Hyperliquid 拉取 '+esc(coin||'')+'</button><button class="sm" data-act="mktpick">导入行情文件</button></div></div>'+
     (rows?'<div style="margin-top:8px">'+rows+'</div>':'<p class="small" style="margin-top:8px;color:var(--mid)">还没有行情数据。</p>')+helper+'</div>';
 }
+/* 实验室面板出错时只影响自己，不拖垮整个第 7 步 */
+function labSafe(fn){ try{ return fn(); }catch(e){ console.error(fn.name, e); return '<div class="banner err" style="margin-top:10px">'+esc(fn.name)+' 显示出错：'+esc(e.message||e)+'</div>'; } }
 function vBacktest(){
   if(!S.bt || S.bt.pid!==S.pid){ btLoad().then(render); return busyBox('正在载入回测设置'); }
   const b=S.bt, c=b.cfg, hasSkill=S.skills.length>0; const curV=hasSkill?curSkill().v:null; const stale=!!(b.text&&hasSkill&&b.skillV!==curV);
@@ -326,7 +328,7 @@ function vBacktest(){
   const r=b.result;
   const res=r?'<div class="panel"><div class="row" style="justify-content:space-between"><h3>结果 · '+(r.skillV?'Skill V'+r.skillV+' · ':'')+esc(r.asset)+' '+isoDay(r.range.start)+' → '+isoDay(r.range.end)+'</h3><span class="small mute">'+esc(new Date(r.at).toLocaleString('zh-CN',{hour12:false}))+'</span></div>'+
     (r.range.start>Date.parse(c.start)+864e5*2?'<p class="small" style="color:var(--mid)">'+esc(r.asset)+' 在 Hyperliquid 的日线从 '+isoDay(r.range.first_bar)+' 开始，扣除 60 天指标预热后从 '+isoDay(r.range.start)+' 起算。</p>':'')+
-    btChart(r)+btMetrics(r)+prodResult(r)+rdResult(r)+btTrades(r)+'</div>'+(S.bt.ctx?'':'<div class="banner" style="margin-top:10px">版本对比、变量对照和规则收益归因需要本次打开页面后运行过一次回测（在你的浏览器里几秒就能跑完）。<div class="row" style="margin-top:8px"><button class="sm pri" data-act="btrun"'+(S.busy?' disabled':'')+'>运行回测</button></div></div>')+variantPanel()+(userMode()?'':varTestPanel()+perfPanel())+mergePanel():'';
+    btChart(r)+btMetrics(r)+prodResult(r)+rdResult(r)+btTrades(r)+'</div>'+(S.bt.ctx?'':'<div class="banner" style="margin-top:10px">版本对比、变量对照和规则收益归因需要本次打开页面后运行过一次回测（在你的浏览器里几秒就能跑完）。<div class="row" style="margin-top:8px"><button class="sm pri" data-act="btrun"'+(S.busy?' disabled':'')+'>运行回测</button></div></div>')+labSafe(variantPanel)+(userMode()?'':labSafe(varTestPanel)+labSafe(perfPanel))+labSafe(mergePanel):'';
   const later='<div class="panel"><h3>第 8–10 步 · Vault 与经营权（未接入）</h3><p class="small mute">创建 Vault、公开或私密经营、定价依赖 R25 / TopNod 的账户与资金接口。</p></div>';
   return (S.busy?busyBox():'')+set+strat+res+later;
 }
