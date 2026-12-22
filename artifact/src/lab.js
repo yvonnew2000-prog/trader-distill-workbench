@@ -184,7 +184,8 @@ function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=f
   const byId=new Map(allItems().map(i=>[i.id,i])), rules=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,{ev:r.evidence.map(id=>byId.get(id)).filter(Boolean)}));
   const hard=r=>r.gates&&r.gates.observable&&r.gates.executable&&r.gates.no_future;
   /* 仓位：链上交易段；没有链上数据时用实盘交易条目近似 */
-  const nSeg=D.seg.length, nPos=Math.max(D.rounds||0, nSeg)||items.filter(i=>evTier(i)==='T1'&&i.kind==='交易').length;
+  /* 长期持仓型：加减仓轮次明显多于“开仓到归零”的笔数（≥2 倍），门槛从 30 笔降到 20 笔，20 笔给 7 分，30 笔起按原锚点 */
+  const nSeg=D.seg.length, longHold=nSeg>0&&(D.rounds||0)>=nSeg*2, minPos=longHold?20:30, posA=longHold?[[20,7],[30,10],[50,15],[80,18],[120,20]]:[[30,10],[50,15],[80,18],[120,20]], nPos=Math.max(D.rounds||0, nSeg)||items.filter(i=>evTier(i)==='T1'&&i.kind==='交易').length;
   const hlTo=Math.max(0,...(p.hl||[]).map(x=>+x.to||0)), opens=D.seg.map(x=>Date.parse(x.open)), closes=D.seg.map(x=>x.close?Date.parse(x.close):(hlTo||Date.parse(x.open)));
   const days=D.seg.length?(Math.max(...closes)-Math.min(...opens))/864e5:((p.hl||[]).reduce((a,x)=>Math.max(a,(x.to-x.from)/864e5),0));
   const api=trade.some(f=>f.api), head=trade.map(f=>String((f.ident||{}).summary||'')+' '+String(f.head||'')).join(' ');
@@ -197,7 +198,7 @@ function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=f
   const nOther=items.filter(i=>evTier(i)==='S3').length;
   const row=(name,full,score,actual,std)=>({name,full,score:r1(score),actual,std});
   const rows=[
-    row('仓位笔数',20,nPos<30?0:piecewise(nPos,[[30,10],[50,15],[80,18],[120,20]]),nPos+' 笔（按加仓→减仓一轮计'+(nSeg?'；开仓到归零 '+nSeg+' 笔':'')+'）','<30 笔数据不足；30→10，50→15，80→18，120→20'),
+    row('仓位笔数',20,nPos<minPos?0:piecewise(nPos,posA),nPos+' 笔（按加仓→减仓一轮计'+(nSeg?'；开仓到归零 '+nSeg+' 笔':'')+(longHold?'；长期持仓型，门槛 20 笔':'')+'）',longHold?'长期持仓型：<20 笔数据不足；20→7，30→10，50→15，80→18，120→20':'<30 笔数据不足；30→10，50→15，80→18，120→20'),
     row('时间跨度',10,days<30?0:piecewise(days,[[30,3],[45,5],[60,7],[90,10]]),Math.round(days)+' 天','<30 天→0；30→3，45→5，60→7，90→10'),
     row('字段完整',10,hasB.length<4?0:4+hasE.length*2,'基础 '+hasB.length+'/4，增强 '+hasE.length+'/3','基础 4 字段全有=4（缺一即数据不可用）+ 增强 3 字段×2'),
     row('交易记录·仓位数覆盖',20,Math.min(nPos<5?5:20,piecewise(cov,[[0,0],[10,8],[30,15],[50,20]])),Math.round(cov)+'%'+(api?'（链上仓位由逐笔成交重建）':''),'0%→0，10%→8，30%→15，≥50%→20'),
@@ -206,18 +207,18 @@ function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=f
     row('推文/复盘·规则提取',12,T.reduce((a,x)=>a+x.v,0),T.map(x=>x.n+' '+['没提','模糊','','明确'][x.v]).join(' · '),'方向/入场/出场/风险 × (0/1/3)'),
     row('他人评价',8,piecewise(nOther,[[0,0],[1,3],[3,6],[5,8]]),nOther+' 条','0→0，1→3，3→6，≥5→8')];
   const total=r1(rows.reduce((a,x)=>a+x.score,0));
-  const blocked=nPos<30||hasB.length<4; const lvByScore=total<20?0:total<40?1:total<60?2:total<80?3:4; /* 0 数据不足 1 L0 2 L1 3 L2 4 L3 */
+  const blocked=nPos<minPos||hasB.length<4; const lvByScore=total<20?0:total<40?1:total<60?2:total<80?3:4; /* 0 数据不足 1 L0 2 L1 3 L2 4 L3 */
   const anyRule=fn=>rules.some(r=>fn(r)&&hard(r)), cap=[]; let lv=blocked?0:lvByScore;
   if(!blocked){ if(!anyRule(r=>/开仓|平仓/.test(r.kind))&&lv>2){ lv=2; cap.push('无法从任何来源得到入场 / 出场规则，封顶 L1'); }
     const hasSay=items.some(i=>SRC_M.includes(i.sub)||SRC_T.includes(i.sub)); if(!hasSay&&lv>3){ lv=3; cap.push('方法论与推文/复盘均缺失，无法生成言行一致性 / 盲区，封顶 L2'); } }
   const LV=['数据不足','L0 画像版','L1 方向版','L2 信号版','L3 完整版'];
-  const GAP=['当前仓位记录不足 30 笔（或基础字段缺失），无法生成画像。请补充至少 30 笔、跨度 30 天以上、含开/平仓时间、方向、平仓盈亏的仓位历史。','你已获得画像版。补充订单级成交记录（覆盖 ≥10%），可升级到方向版；补充方法论或推文/复盘（任一类），可升级到信号版。','补充订单级成交记录（覆盖 ≥30%），或补充方法论 / 推文/复盘（任一类）以覆盖入场/出场规则，可升级到可执行信号版。','补充方法论或推文/复盘（任一类）以补齐言行一致性与盲区，可升级到完整版；他人评价用于补充外部风险清单，缺失不影响等级。','数据完整，已生成完整版。'+(nOther?'':'外部评价缺失，风险清单仅基于数据生成。')];
+  const GAP=['当前仓位记录不足 '+minPos+' 笔（或基础字段缺失），无法生成画像。请补充至少 '+minPos+' 笔、跨度 30 天以上、含开/平仓时间、方向、平仓盈亏的仓位历史。','你已获得画像版。补充订单级成交记录（覆盖 ≥10%），可升级到方向版；补充方法论或推文/复盘（任一类），可升级到信号版。','补充订单级成交记录（覆盖 ≥30%），或补充方法论 / 推文/复盘（任一类）以覆盖入场/出场规则，可升级到可执行信号版。','补充方法论或推文/复盘（任一类）以补齐言行一致性与盲区，可升级到完整版；他人评价用于补充外部风险清单，缺失不影响等级。','数据完整，已生成完整版。'+(nOther?'':'外部评价缺失，风险清单仅基于数据生成。')];
   const DELIV=['数据体检报告 + 缺口清单','定量画像','定量画像 + 方向规则 + 基础风控','L1 + 入场 / 出场规则 + 回测证明（标准版）','L2 + 言行一致性 + 风险清单 + 诚实边界'];
   return {total, rows, lv, level:LV[lv], gap:GAP[lv], deliv:DELIV[lv], cap, blocked, nPos, M, T, noOthers:!nOther}; }
 function credPanel(){ if(!LAB.credData||!String(LAB.credData.key).startsWith(S.pid+'|')||LAB.credData.key!==S.pid+'|'+(S.p.files||[]).map(f=>f.id).join(',')){ credPrep().then(()=>render()); return '<div class="panel"><h3>资料评分</h3><p class="small mute">正在计算…</p></div>'; }
   const c=credScore(); if(S.p.credTotal!==c.total||S.p.credLevel!==c.level){ S.p.credTotal=c.total; S.p.credLevel=c.level; saveMeta(); }
   const tone=c.lv>=4?'hi':c.lv>=2?'mid':'lo';
-  return '<div class="panel"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h3>资料评分 <span class="tag '+tone+'">'+c.total.toFixed(1)+' / 100 · '+esc(c.level)+'</span></h3><p class="small mute">按 SOP 2.2 计分、2.3 定级：等级由分值和能力覆盖共同决定，取更低者。缺资料只扣分降级，不阻断（仓位历史 &lt;30 笔或基础 4 字段缺失除外）。</p></div></div>'+
+  return '<div class="panel"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h3>资料评分 <span class="tag '+tone+'">'+c.total.toFixed(1)+' / 100 · '+esc(c.level)+'</span></h3><p class="small mute">按 SOP 2.2 计分、2.3 定级：等级由分值和能力覆盖共同决定，取更低者。缺资料只扣分降级，不阻断（仓位笔数低于门槛或基础 4 字段缺失除外；长期持仓型门槛 20 笔，其余 30 笔）。</p></div></div>'+
     '<div class="banner'+(c.lv>=4?'':' err')+'" style="margin-top:8px"><b>可交付：</b>'+esc(c.deliv)+'<br>'+esc(c.gap)+(c.cap.length?'<br><b>能力封顶：</b>'+esc(c.cap.join('；')):'')+'</div>'+
     '<details style="margin-top:6px"><summary class="small">分数明细</summary><table><thead><tr><th>维度</th><th>实际</th><th class="num">得分</th><th>锚点 / 计分</th></tr></thead><tbody>'+
     c.rows.map(d=>'<tr><td>'+esc(d.name)+'</td><td class="small">'+esc(d.actual)+'</td><td class="num">'+d.score.toFixed(1)+' / '+d.full+'</td><td class="small mute">'+esc(d.std)+'</td></tr>').join('')+'</tbody></table>'+
