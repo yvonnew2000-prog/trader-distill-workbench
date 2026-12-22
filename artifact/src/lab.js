@@ -58,15 +58,16 @@ function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回
   S.bt.variants={at:Date.now(), skillV:S.bt.skillV, rows:out}; btSave(); render(); }
 function variantMd(){ const pick=S.bt&&S.bt.varPick; if(!pick||pick==='std') return ''; const v=variantParams(pick);
   return '## 版本参数：'+v.name+'\n\n本 Skill 以'+v.name+'运行：在下面各条规则给出的数值基础上，每批仓位 × '+v.size+'，杠杆上限 × '+v.lev+'，止损幅度 × '+v.stop+'，止盈幅度 × '+v.tp+'，风控文档里的单日亏损 / 停机线 × '+v.halt+'（'+v.note+'）。\n'; }
-function variantPanel(){ const b=S.bt, V=b.variants, has=!!b.ctx;
+function variantPanel(){ const b=S.bt, V=b.variants, has=!!b.ctx; let st0=null; try{ st0=b.strategy||(b.text?JSON.parse(b.text):null); }catch(_){}
+  const rdl=rdEff().g.max_leverage, baseLev=st0?Math.min(+((st0.risk||{}).max_leverage)||3, rdl||99):null, basePer=st0?Math.max(0,...['long','short'].map(k=>(st0[k]||{}).enabled?+(st0[k].size_per_tranche||0):0)):null;
   const row=(k)=>{ const x=V&&V.rows[k], v=variantParams(k), pick=(b.varPick||'std')===k; return '<tr'+(pick?' style="background:var(--panel2)"':'')+'><td><b>'+v.name+'</b>'+(pick?' <span class="tag hi">已产出</span>':'')+'<div class="small mute">'+esc(v.note)+'</div></td>'+
-    ['size','lev','stop','halt'].map(p=>'<td class="num">'+(k==='std'?'×1':'<input data-varp="'+k+'.'+p+'" type="number" step="0.05" min="0.1" max="3" value="'+v[p]+'" style="width:64px">')+'</td>').join('')+
-    (x?['ret','ins','oos','mdd'].map(m=>'<td class="num" style="color:'+(m==='mdd'?'inherit':x[m]>0?'var(--hi)':x[m]<0?'var(--lo)':'inherit')+'">'+(x[m]==null?'—':pct(x[m]))+'</td>').join('')+'<td class="num">'+x.trades+'</td>':'<td colspan="5" class="small mute">未运行</td>')+
+    ['size','lev','stop','halt'].map(p=>'<td class="num">'+(k==='std'?'×1':'<input data-varp="'+k+'.'+p+'" type="number" step="0.05" min="0.1" max="3" value="'+v[p]+'" style="width:64px">')+'</td>').join('')+'<td class="num">'+(baseLev?(+labClamp(baseLev*v.lev,0.5,5).toFixed(2))+' 倍':'—')+'</td><td class="num">'+(basePer?Math.round(basePer*v.size*100)+'%':'—')+'</td>'+
+    (x?['ret','ins','oos','mdd'].map(m=>'<td class="num" style="color:'+(m==='mdd'?'inherit':x[m]>0?'var(--hi)':x[m]<0?'var(--lo)':'inherit')+'">'+(x[m]==null?'—':pct(x[m]))+'</td>').join('')+'<td class="num">'+x.trades+'</td>':'<td colspan="5" class="small mute">未运行，点右上角按钮</td>')+
     '<td>'+(x&&!pick?'<button class="sm" data-act="varpick" data-k="'+k+'">产出这一版</button>':'')+'</td></tr>'; };
-  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>版本：标准版 → 稳定版 / 激进版</h3><p class="small mute">先看标准版（蒸馏出的参数原样执行）的回测，再按需要调参数：稳定版降低回撤，激进版提高收益。只调仓位、杠杆、止损、风控停机线这几个数，规则本身不变，也不会展示给用户。选中的版本会写进 Skill 的“版本参数”一节。</p></div>'+
+  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>版本：标准版 → 稳定版 / 激进版</h3><p class="small mute">先看标准版（蒸馏出的参数原样执行）的回测，再按需要调参数。“倍数”是相对标准版的调整系数，不是杠杆本身：标准版 ×1 就是用策略自己的杠杆，稳定版杠杆倍数 0.67 表示杠杆上限打到标准版的 0.67 倍；实际数值见“杠杆上限”“每批仓位”两列（杠杆上限已受风控文档约束）。稳定版降低回撤，激进版提高收益。只调仓位、杠杆、止损、风控停机线这几个数，规则本身不变，也不会展示给用户。选中的版本会写进 Skill 的“版本参数”一节。</p></div>'+
     '<button class="sm'+(V?'':' pri')+'" data-act="varrun"'+(has?'':' disabled')+'>'+(V?'重新对比':'生成三个版本并回测')+'</button></div>'+
     (has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>')+
-    '<div class="scroll" style="margin-top:8px"><table><thead><tr><th>版本</th><th class="num">仓位倍数</th><th class="num">杠杆倍数</th><th class="num">止损倍数</th><th class="num">停机线倍数</th><th class="num">全周期</th><th class="num">记录期间</th><th class="num">记录期外</th><th class="num">最大回撤</th><th class="num">轮数</th><th></th></tr></thead><tbody>'+
+    '<div class="scroll" style="margin-top:8px"><table><thead><tr><th>版本</th><th class="num">仓位倍数</th><th class="num">杠杆倍数</th><th class="num">止损倍数</th><th class="num">停机线倍数</th><th class="num">杠杆上限</th><th class="num">每批仓位</th><th class="num">全周期</th><th class="num">记录期间</th><th class="num">记录期外</th><th class="num">最大回撤</th><th class="num">轮数</th><th></th></tr></thead><tbody>'+
     ['std','stable','aggr'].map(row).join('')+'</tbody></table></div>'+(V&&V.skillV!==b.skillV?'<p class="small" style="color:var(--mid)">这组对比是按旧策略跑的，点“重新对比”更新。</p>':'')+'</div>'; }
 
 /* ---------- 三1 变量对照：每次只改一个筛选阈值，其他不变 ---------- */
