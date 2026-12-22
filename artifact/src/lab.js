@@ -173,14 +173,18 @@ async function credPrep(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join
   for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A1')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec='';
     const m=t.match(/本次共取到 (\d+) 笔/); if(m) fills+=+m[1];
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 交易段（/.test(ln)?'seg':''; continue; } const c=ln.split(' | '); if(sec==='seg'&&c.length>=10&&ok(c[0])) seg.push({open:c[0].slice(0,10), close:ok(c[1])?c[1].slice(0,10):null, coin:c[2], side:/空/.test(c[3])?'short':'long', pnl:+String(c[10]||'').replace(/[^\d.-]/g,'')||0}); } }
-  LAB.credData={key, seg, fills}; return LAB.credData; }
+  /* 仓位笔数按“加仓到减仓的一轮”计：日终持仓先净增加、再净减少算一笔；方向翻转也算一笔新的。数据来自仓位与资金记录里的每日持仓 */
+  let rounds=0; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A2')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec=false; const by={};
+    for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 每日持仓变化/.test(ln); continue; } const c=ln.split(' | '); if(sec&&ok(c[0])&&c.length>=4&&Number.isFinite(+c[3])) (by[c[1]]=by[c[1]]||[]).push(+c[3]); }
+    Object.values(by).forEach(ser=>{ let prev=0, st=null; ser.forEach(v=>{ const a=Math.abs(v), pa=Math.abs(prev); if(prev&&v&&Math.sign(v)!==Math.sign(prev)){ rounds++; st='up'; } else if(a>pa+1e-9) st='up'; else if(a<pa-1e-9){ if(st==='up') rounds++; st='down'; } prev=v; }); if(st==='up') rounds++; }); }
+  LAB.credData={key, seg, fills, rounds}; return LAB.credData; }
 const RULE_CLS=[['dir','方向',r=>/方向|只做多|只做空|不做空|不做多|双边/.test(r.if+r.then)&&!/风控|回避/.test(r.kind)],['entry','入场',r=>/开仓/.test(r.kind)],['exit','出场',r=>/平仓/.test(r.kind)],['size','仓位',r=>/仓位/.test(r.kind)],['risk','风险',r=>/风控|回避/.test(r.kind)]];
 const SRC_M=['C1','C2'], SRC_T=['B1','B2','B3'];
 function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=files.filter(isTradeFile), D=LAB.credData||{seg:[],fills:0};
   const byId=new Map(allItems().map(i=>[i.id,i])), rules=((S.rules&&S.rules.rules)||[]).map(r=>Object.assign({},r,{ev:r.evidence.map(id=>byId.get(id)).filter(Boolean)}));
   const hard=r=>r.gates&&r.gates.observable&&r.gates.executable&&r.gates.no_future;
   /* 仓位：链上交易段；没有链上数据时用实盘交易条目近似 */
-  const nPos=D.seg.length||items.filter(i=>evTier(i)==='T1'&&i.kind==='交易').length;
+  const nSeg=D.seg.length, nPos=Math.max(D.rounds||0, nSeg)||items.filter(i=>evTier(i)==='T1'&&i.kind==='交易').length;
   const hlTo=Math.max(0,...(p.hl||[]).map(x=>+x.to||0)), opens=D.seg.map(x=>Date.parse(x.open)), closes=D.seg.map(x=>x.close?Date.parse(x.close):(hlTo||Date.parse(x.open)));
   const days=D.seg.length?(Math.max(...closes)-Math.min(...opens))/864e5:((p.hl||[]).reduce((a,x)=>Math.max(a,(x.to-x.from)/864e5),0));
   const api=trade.some(f=>f.api), head=trade.map(f=>String((f.ident||{}).summary||'')+' '+String(f.head||'')).join(' ');
@@ -193,7 +197,7 @@ function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=f
   const nOther=items.filter(i=>evTier(i)==='S3').length;
   const row=(name,full,score,actual,std)=>({name,full,score:r1(score),actual,std});
   const rows=[
-    row('仓位笔数',20,nPos<30?0:piecewise(nPos,[[30,10],[50,15],[80,18],[120,20]]),nPos+' 笔','<30 笔数据不足；30→10，50→15，80→18，120→20'),
+    row('仓位笔数',20,nPos<30?0:piecewise(nPos,[[30,10],[50,15],[80,18],[120,20]]),nPos+' 笔（按加仓→减仓一轮计'+(nSeg?'；开仓到归零 '+nSeg+' 笔':'')+'）','<30 笔数据不足；30→10，50→15，80→18，120→20'),
     row('时间跨度',10,days<30?0:piecewise(days,[[30,3],[45,5],[60,7],[90,10]]),Math.round(days)+' 天','<30 天→0；30→3，45→5，60→7，90→10'),
     row('字段完整',10,hasB.length<4?0:4+hasE.length*2,'基础 '+hasB.length+'/4，增强 '+hasE.length+'/3','基础 4 字段全有=4（缺一即数据不可用）+ 增强 3 字段×2'),
     row('交易记录·仓位数覆盖',20,Math.min(nPos<5?5:20,piecewise(cov,[[0,0],[10,8],[30,15],[50,20]])),Math.round(cov)+'%'+(api?'（链上仓位由逐笔成交重建）':''),'0%→0，10%→8，30%→15，≥50%→20'),
