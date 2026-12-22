@@ -54,7 +54,7 @@ function labAttr(r, cap){ const lab=s=>{ const m=String(s||'').match(/\b(R\d+)\b
      约束：已实现回撤 ≤ 标准版 × 0.65、交易数 ≥ 标准版 60%、胜率 ≥ 标准版 − 5pp、样本外与标准版同向；无解输出最接近的一档并标注“未达目标”。
    激进版：杠杆缩放 1.0 / 1.25 / 1.5 × 熔断放宽 1 / 1.3 / 1.6 × 连亏停机 +0 / +1 / +2，训练集内找收益最高的一组，
      约束：已实现回撤 ≤ 标准版 × 1.5、交易数 ≥ 标准版 80%、样本外为正、成本翻倍仍为正；无解不提供。
-   杠杆一律整数倍，≤ min(5, 交易员原最大杠杆 × 2)。标准版回测负期望时不出稳定版 / 激进版。 */
+   杠杆以蒸馏结果为准：标准版 = 蒸馏出的杠杆；稳定 / 激进版 = 蒸馏杠杆 × 缩放系数（保留 1 位小数），上限 = 蒸馏杠杆 × 2。标准版回测负期望时不出稳定版 / 激进版。 */
 const VER_INFO={stable:{name:'稳定版', pos:'低回撤优先', risk:'低'}, std:{name:'标准版', pos:'不做改动', risk:null}, aggr:{name:'激进版', pos:'收益优先', risk:'高'}};
 function verSplit(c){ const s0=c.base.start_ms, m=30.44*864e5; return {train:[s0, s0+9*m], val:[s0+9*m, s0+12*m], long:[s0+12*m, Infinity]}; }
 function verSeg(r, rng){ const pts=r.curve.filter(p=>p.t>=rng[0]&&p.t<rng[1]); if(pts.length<2) return null; return BT.metrics([pts], r.trades.filter(t=>t.entry_t>=rng[0]&&t.entry_t<rng[1])); }
@@ -70,11 +70,11 @@ function verEval(c, v, L0, sp, costMul){ const {s,d}=applyVer(c.st2, c.base.risk
   const f=r.metrics.full, tr=verSeg(r, sp.train), va=verSeg(r, sp.val), lg=verSeg(r, sp.long);
   return {v, full:{ret:f.total_return, rmdd:f.realized_mdd, mdd:f.max_drawdown, sharpe:f.sharpe, trades:f.trades, win:f.win_rate, hold:f.avg_hold_bars, fee:f.fee_pct, lev:f.avg_leverage}, train:tr, val:va, long:lg, oos:[va,lg].filter(Boolean).reduce((a,m)=>a*(1+m.total_return),1)-1}; }
 function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回测。','err'); S.busy='正在搜索稳定版 / 激进版参数'; render();
-  setTimeout(()=>{ try{ const sp=verSplit(c), L0=Math.max(1,+((c.st2.risk||{}).max_leverage)||1), cap=Math.min(5, Math.max(1, Math.floor(L0*2)));
+  setTimeout(()=>{ try{ const sp=verSplit(c), L0=+((c.st2.risk||{}).max_leverage)||1, cap=L0*2;
     const std=verEval(c, null, L0, sp), out={std:Object.assign(std,{status:'ok'})};
     const T=std.train||{}, dd=x=>Math.abs((x&&(x.realized_mdd??x.max_drawdown))||0), sign=x=>Math.sign(x||0);
     if(std.full.ret<=0||!std.full.trades){ out.stable={status:'none', why:'标准版回测为负期望，按规则不出稳定版 / 激进版。建议补充资料或仅做纸面测试。'}; out.aggr=out.stable; }
-    else { const cand=[], ilev=x=>Math.min(cap, Math.max(1, Math.round(L0*x)));
+    else { const cand=[], ilev=x=>Math.min(cap, Math.max(0.1, Math.round(L0*x*10)/10));
       [0.5,0.75,1].forEach(sc=>[1,0.8,0.6].forEach(stp=>[1,0.7,0.5].forEach(h=>{ if(sc===1&&stp===1&&h===1) return; cand.push(verEval(c,{lev:ilev(sc), size:sc, stop:stp, halt:h, consec:0, scale:sc}, L0, sp)); })));
       const okS=x=>x.train&&dd(x.train)<=dd(T)*0.65&&x.train.trades>=(T.trades||0)*0.6&&(x.train.win_rate||0)>=(T.win_rate||0)-0.05&&sign(x.oos)===sign(std.oos);
       const feas=cand.filter(okS).sort((a,b)=>dd(a.train)-dd(b.train)); const best=feas[0]||cand.filter(x=>x.train).sort((a,b)=>dd(a.train)-dd(b.train))[0];
@@ -88,7 +88,7 @@ function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回
   catch(e){ console.error(e); note('版本搜索失败：'+(e.message||e),'err'); } finally{ S.busy=null; render(); } }, 30); }
 function verPicked(){ const p=S.bt&&S.bt.varPick; return Array.isArray(p)?p:p?[p]:['std']; }
 function variantMd(k){ const V=S.bt&&S.bt.variants; const key=k||verPicked().find(x=>x!=='std'); if(!key||key==='std'||!V||!V.rows[key]||!V.rows[key].v) return ''; const v=V.rows[key].v, I=VER_INFO[key];
-  return '## 版本参数：'+I.name+'（风险层已调整，非交易员原规则）\n\n本 Skill 包以'+I.name+'运行，信号规则与标准版相同，只调整风控层：最大杠杆 '+v.lev+' 倍（整数）；每批仓位 × '+v.size+'；止损幅度 × '+v.stop+'；风控文档的单日亏损 / 停机线 × '+v.halt+(v.consec?'；连亏停机次数 +'+v.consec:'')+'。'+(V.rows[key].status==='miss'?'本版未达稳定版回撤目标。':'')+'\n'; }
+  return '## 版本参数：'+I.name+'（风险层已调整，非交易员原规则）\n\n本 Skill 包以'+I.name+'运行，信号规则与标准版相同，只调整风控层：最大杠杆 '+v.lev+' 倍（蒸馏杠杆 '+V.L0+' 倍 × '+v.scale+'）；每批仓位 × '+v.size+'；止损幅度 × '+v.stop+'；风控文档的单日亏损 / 停机线 × '+v.halt+(v.consec?'；连亏停机次数 +'+v.consec:'')+'。'+(V.rows[key].status==='miss'?'本版未达稳定版回撤目标。':'')+'\n'; }
 function variantPanel(){ const b=S.bt; if(b.variants&&!(b.variants.rows&&b.variants.rows.std&&b.variants.rows.std.full)) b.variants=null; /* 旧版格式作废，需重新生成 */ const V=b.variants, has=!!b.ctx, UM=userMode(), picked=verPicked();
   const cell=v=>v==null?'—':pct(v), col=v=>v>0?'var(--hi)':v<0?'var(--lo)':'inherit';
   const row=k=>{ const x=V&&V.rows[k], I=VER_INFO[k]; if(!x) return ''; if(x.status==='none') return '<tr><td><b>'+I.name+'</b><div class="small mute">'+I.pos+'</div></td><td colspan="10" class="small" style="color:var(--mid)">'+esc(x.why)+'</td><td></td></tr>';
