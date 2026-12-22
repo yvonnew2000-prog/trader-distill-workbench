@@ -564,7 +564,10 @@ function evTier(it){
   const post = (f&&f.ident&&f.ident.postHoc) || it.timing==='事后' || it.timing==='无时间锚' || !it.timing || it.kind==='复盘' || ['B1','B2','C1','C2'].includes(it.sub);
   return post ? 'S2' : 'S1';
 }
-function vsTrade(it){ if(it.vsTrade) return it.vsTrade; const n=String(it.crossNote||''); return /与实盘(记录)?不符|言行不一/.test(n)?'不符':/与实盘(记录)?一致|实盘印证|实盘佐证/.test(n)?'一致':''; }
+/* 旧条目没有结构化的 vsTrade，只能读核对备注：先判“不符”（含“不一致”“相反”），再判“一致”；备注要提到实盘 / 持仓 / 交易记录才算 */
+function vsTrade(it){ if(it.vsTrade) return it.vsTrade; const n=String(it.crossNote||''); if(!n) return '';
+  if(/不符|言行不一|不一致|相反|矛盾|但记录显示|未见/.test(n)) return /实盘|持仓|记录|交易|加仓|减仓|多单|空单/.test(n)?'不符':'';
+  return /一致|印证|佐证|吻合|同增|同减|对得上|只做/.test(n)&&/实盘|持仓|记录|交易|加仓|减仓|多单|空单/.test(n)?'一致':''; }
 function scoreOf(it){
   const s=it.scores||{}; const w=W(); const tot=w.source+w.extraction+w.cross+w.time;
   let v=Math.round((w.source*clamp(s.source,0,100)+w.extraction*clamp(s.extraction,0,100)+w.cross*clamp(it.crossAdj??s.cross,0,100)+w.time*clamp(s.time,0,100))/tot); const caps=[];
