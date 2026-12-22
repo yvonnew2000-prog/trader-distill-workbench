@@ -160,7 +160,7 @@ function metrics(segs, trades, fees, fund){
   if(fees!=null){ m.fees=fees; m.funding=fund; }
   return m;
 }
-return {FEATURES, features, validate, run, metrics, DAY, dayOf};
+return {FEATURES, features, validate, run, metrics, DAY, dayOf, check, cond};
 })();
 /* BT_ENGINE_END */
 if(typeof module!=='undefined') module.exports=BT;

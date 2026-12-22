@@ -40,11 +40,15 @@ const PAGE='file://'+path.resolve(__dirname,'../index.html'); const TMP=fs.mkdte
  await pg.click('[data-act=btrun]'); await pg.waitForSelector('svg[aria-label="策略权益与买入持有对比"]',{timeout:20000});
  await pg.screenshot({path:path.join(TMP,'2.png'),fullPage:true});
  const txt=await pg.textContent('#view'); console.log(['全周期','记录期间','记录期外','无法回测 1'].map(k=>k+':'+txt.includes(k)).join(' '));
- // 风控文档：填建议值 → 保存 → 回测显示已启用
- ok0=(await pg.textContent('#view')).includes('风控文档：本次未启用'); await pg.click('[data-act=rdsuggest]'); await pg.waitForTimeout(300);
+ // 风控文档：全局必有，默认策略自动；改一项 → 保存 → 回测显示用户设定
+ ok0=(await pg.textContent('#view')).includes('风控文档已执行'); const ph=await pg.getAttribute('input[name=g_halt_drawdown]','placeholder');
  await pg.fill('input[name=g_halt_drawdown]','5'); await pg.click('#rdform button[type=submit]'); await pg.waitForTimeout(300);
  await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);
- const rtxt=await pg.textContent('#view'); console.log('risk doc:', ok0, rtxt.includes('风控文档已启用'), /停机/.test(rtxt));
+ const rtxt=await pg.textContent('#view'); console.log('risk doc:', ok0, /^自动 \d/.test(ph), rtxt.includes('1 项为用户设定'), /停机/.test(rtxt));
+ // 版本 / 变量对照 / 归因
+ await pg.click('[data-act=varrun]'); await pg.waitForTimeout(800); await pg.click('[data-act=vartest]'); await pg.waitForTimeout(1500);
+ const ltxt=await pg.textContent('#view'); console.log('lab:', ltxt.includes('稳定版'), ltxt.includes('样本组：覆盖率 ≥30%'), ltxt.includes('规则实际收益'));
+ await pg.click('[data-act=varpick][data-k=stable]'); await pg.waitForTimeout(300); console.log('variant pick:', (await pg.textContent('#view')).includes('已产出'));
  await pg.selectOption('#prodform select[name=platform]','bn'); await pg.waitForTimeout(300);
  await pg.selectOption('#prodform select[name=tier]','3'); await pg.waitForTimeout(300);
  await pg.click('[data-act=btrun]'); await pg.waitForTimeout(1500);

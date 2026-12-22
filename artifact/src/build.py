@@ -11,7 +11,8 @@ hl = (here / 'hl.js').read_text(encoding='utf-8').replace("if(typeof module!=='u
 eng = (here / 'engine.js').read_text(encoding='utf-8').replace("if(typeof module!=='undefined') module.exports=BT;\n", "")
 view = (here / 'view.js').read_text(encoding='utf-8')
 prod = (here / 'product.js').read_text(encoding='utf-8').replace("if(typeof module!=='undefined') module.exports=PRODUCT;\n", "")
-view = prod + '\n' + view
+lab = (here / 'lab.js').read_text(encoding='utf-8')
+view = prod + '\n' + view + '\n' + lab
 s = src
 def rep(a, b):
     global s
