@@ -199,6 +199,16 @@ function rdAuto(st, raw){
     out.halt_loss=cl(out.halt_drawdown+5,15,60); }
   return out;
 }
+/* 每个自动值的来源说明，显示在输入框下面 */
+function rdWhy(k){ const a=rdAutoGet(), w=a.why||{}, bt=a.basis==='backtest', st=(S.bt&&S.bt.strategy)||{}, per=Math.max(0,...['long','short'].map(x=>st[x]&&st[x].enabled?+st[x].size_per_tranche||0:0));
+  const onchain=/链上实测/.test(String((S.bt&&S.bt.notes)||''));
+  return ({max_trade: per?'= 策略每批仓位 '+Math.round(per*1000)/10+'%'+(onchain?'（取自链上实测：单日加多金额占净值中位数）':'（取自回测策略）')+'，限制单次加仓不超过它':'没有策略仓位，用默认 '+RD_DEFAULT.max_trade+'%',
+    max_positions:'默认 1：回测策略只交易一个标的',
+    daily_loss: bt?'= 不带风控时最差单日 '+Math.round(-(w.worst||0)*1000)/10+'% × 1.2，取整':'默认值，跑一次回测后按最差单日 × 1.2 计算',
+    max_consec_losses: bt?'= 不带风控时最长连亏 '+(w.mc||0)+' 轮 + 1（至少 3）':'默认值，跑一次回测后按最长连亏 + 1 计算',
+    pause_bars:'默认 3 根 K 线：触发单日亏损或连亏后暂停开仓的时长',
+    halt_drawdown: bt?'= 不带风控时最大回撤 '+Math.round((w.mdd||0)*1000)/10+'% × 1.3，取整':'默认值，跑一次回测后按最大回撤 × 1.3 计算',
+    halt_loss: bt?'= 回撤停机线 + 5 个百分点':'默认值'})[k]||''; }
 function rdAutoGet(){ return (S.p&&S.p.riskAuto)||rdAuto(S.bt&&S.bt.strategy,null); }
 /* 生效的全局值：用户填了用用户的，没填用自动值。src[k]='user'|'auto' */
 function rdEff(){ const g=rdGet().global||{}, a=rdAutoGet(), out={missing:g.missing||'skip'}, src={};
@@ -234,7 +244,7 @@ function riskPanel(){
     '<div class="row"><button class="sm" type="button" data-act="rdclear">全局全部改回自动</button></div></div>'+
     '<p class="small" style="margin-top:6px;color:var(--mid)">'+esc(basis)+'</p>'+
     '<form id="rdform" style="margin-top:10px">'+
-    '<h3 style="margin-top:6px">全局（必有）</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_G.map(([k,l,t])=>k==='max_leverage'?'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input value="'+esc(E.g[k])+'" disabled style="width:90px"><span class="small" style="color:var(--mid)">'+(S.bt&&S.bt.levSrc?'取自交易员的交易所设置（'+S.bt.levSrc.lev+'x '+S.bt.levSrc.mode+'）':'取自蒸馏策略')+'：'+rdFmt(E.g[k],t)+'</span></label>':'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('g_'+k,g[k],'自动 '+au[k])+'<span class="small" style="color:'+(E.src[k]==='user'?'var(--hi)':'var(--mid)')+'">'+(E.src[k]==='user'?'用户设定':'策略自动')+'：'+rdFmt(E.g[k],t)+'</span></label>').join('')+
+    '<h3 style="margin-top:6px">全局（必有）</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_G.map(([k,l,t])=>k==='max_leverage'?'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input value="'+esc(E.g[k])+'" disabled style="width:90px"><span class="small" style="color:var(--mid)">'+(S.bt&&S.bt.levSrc?'取自交易员的交易所设置（'+S.bt.levSrc.lev+'x '+S.bt.levSrc.mode+'）':'取自蒸馏策略')+'：'+rdFmt(E.g[k],t)+'</span></label>':'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('g_'+k,g[k],'自动 '+au[k])+'<span class="small" style="color:'+(E.src[k]==='user'?'var(--hi)':'var(--mid)')+'">'+(E.src[k]==='user'?'用户设定':'策略自动')+'：'+rdFmt(E.g[k],t)+'</span>'+(E.src[k]==='user'?'':'<span class="small mute" style="max-width:220px">'+esc(rdWhy(k))+'</span>')+'</label>').join('')+
     '<label class="grp small" style="gap:4px"><span class="mute">数据缺失时</span><select name="g_missing">'+Object.entries(RD_MISS).map(([k,l])=>'<option value="'+k+'"'+((g.missing||'skip')===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>'+
     '<h3 style="margin-top:10px">单品种 · '+esc(coin||'—')+'（可选）</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_A.filter(([k])=>k!=='max_leverage').map(([k,l])=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('a_'+k,a[k],'不设')+'</label>').join('')+'</div>'+
     (others.length?'<p class="small mute" style="margin-top:6px">其他品种已设置：'+others.map(([c,x])=>esc(c)+'（'+RD_A.filter(([k])=>rdNum(x[k])!=null).map(([k,l,t])=>l.replace(/（.*）/,'')+' '+rdFmt(x[k],t)).join('，')+'）').join('；')+'。改上面的“标的”就能编辑对应品种。</p>':'')+
