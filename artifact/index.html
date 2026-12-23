@@ -1142,6 +1142,8 @@ async function btRun(){
   S.busy='正在回测'; S.bt.err=null; render(); await new Promise(r=>setTimeout(r,30));
   try{
     const prod=prodGet(), fr=PRODUCT.feeRate(prod), spot=prod.kind==='spot', st2=PRODUCT.constrain(st, prod);
+    /* 杠杆以交易员在交易所的设置为准（链上仓位数据），没有这项数据才用策略里的值 */
+    let levSrc=null; if(!spot&&typeof credPrep==='function'){ try{ const L=((await credPrep()).levSet||{})[coin]; if(L){ st2.risk=Object.assign({}, st2.risk, {max_leverage:L.lev}); levSrc=L; } }catch(_){} } S.bt.levSrc=levSrc;
     const base0={capital:+c.capital, slippage:(+c.slippage)/100, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null};
     const costs={fee:fr.rate/100, use_funding:!spot&&!!c.use_funding};
     /* 先不带风控跑一遍，据此算全局风控的自动值，再带风控正式跑 */
@@ -1301,7 +1303,7 @@ function rdHasAny(r){ return RD_G.some(([k])=>rdNum((r.global||{})[k])!=null)||O
 /* 全局风控字段一定有，所以 Skill 里总是带风控一节 */
 function rdInSkill(){ return true; }
 function riskMd(){
-  const r=rdGet(), E=rdEff(), g=E.g, srcT=k=>E.src[k]==='user'?'（用户设定）':'（策略自动）';
+  const r=rdGet(), E=rdEff(), g=E.g, srcT=k=>E.src[k]==='user'?'（用户设定）':E.src[k]==='distilled'?(S.bt&&S.bt.levSrc?'（取自交易员交易所设置 '+S.bt.levSrc.lev+'x '+S.bt.levSrc.mode+'）':'（取自蒸馏策略）'):'（策略自动）';
   const lines=['## 风控文档（独立于规则，优先级最高）','','本节不是从交易员资料里蒸馏出来的：全局风控每一项都必须有值，用户设定的优先，没设定的由策略根据回测结果自动给出。每次决策先检查本节：先全局、后单品种；同一项两层都设了，取更严的值。任何一条触发，都优先于下面的开仓、加仓、平仓规则。','','### 全局风控（必有）',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(g[k],t)+srcT(k)),'- 数据缺失时：'+RD_MISS[g.missing||'skip'],'','### 单品种风控'];
   const as=Object.entries(r.assets||{}).filter(([,a])=>RD_A.some(([k])=>rdNum(a[k])!=null));
   if(!as.length) lines.push('- 未设置，只按全局风控执行'); else as.forEach(([c,a])=>lines.push('- '+c+'：'+RD_A.filter(([k])=>rdNum(a[k])!=null).map(([k,l,t])=>l+' '+rdFmt(a[k],t)).join('；')));
@@ -1313,13 +1315,13 @@ function riskPanel(){
   const r=rdGet(), g=r.global||{}, coin=String(S.bt.cfg.asset||'').toUpperCase(), a=(r.assets||{})[coin]||{}, E=rdEff(), au=E.auto;
   const inp=(nm,v,ph)=>'<input name="'+nm+'" type="number" step="any" min="0" value="'+esc(rdNum(v)==null?'':v)+'" placeholder="'+esc(ph)+'" style="width:90px">';
   const others=Object.entries(r.assets||{}).filter(([c])=>c!==coin&&RD_A.some(([k])=>rdNum((r.assets[c]||{})[k])!=null));
-  const basis=au.basis==='backtest'?'最大杠杆固定取蒸馏结果，不能手动改。其余自动值按当前策略和最近一次回测给出：单笔上限取策略本身的参数；单日亏损取不带风控时最差单日 '+pct(au.why.worst)+' 的 1.2 倍；连续亏损取最长连亏 '+au.why.mc+' 轮再加 1；停机回撤取最大回撤 '+pct(-au.why.mdd)+' 的 1.3 倍。这样策略正常波动不会触发，只拦异常情况。'
+  const basis=au.basis==='backtest'?'最大杠杆固定取交易员在交易所的杠杆设置（链上仓位数据里有的话），没有才用蒸馏策略里的值，不能手动改。其余自动值按当前策略和最近一次回测给出：单笔上限取策略本身的参数；单日亏损取不带风控时最差单日 '+pct(au.why.worst)+' 的 1.2 倍；连续亏损取最长连亏 '+au.why.mc+' 轮再加 1；停机回撤取最大回撤 '+pct(-au.why.mdd)+' 的 1.3 倍。这样策略正常波动不会触发，只拦异常情况。'
     :au.basis==='strategy'?'还没有回测结果，杠杆和单笔上限先取策略参数，其余是通用默认值。运行一次回测后会按回测结果重新计算。':'还没有策略，先用通用默认值。';
   return '<div class="panel"><div class="row" style="justify-content:space-between"><div><h3>风控文档 <span class="tag hi">全局必有 · 回测执行 · 写进 Skill</span></h3><p class="small mute">独立于 Skill 规则，优先级最高，不从交易员资料里提取。分两层：先查全局，再查单品种，同一项两层都设时取更严的值。<b>全局每一项都必须有值</b>：你填了就用你的，空着就由策略自动给出（输入框里灰色的数字）。单品种可以不设。</p></div>'+
     '<div class="row"><button class="sm" type="button" data-act="rdclear">全局全部改回自动</button></div></div>'+
     '<p class="small" style="margin-top:6px;color:var(--mid)">'+esc(basis)+'</p>'+
     '<form id="rdform" style="margin-top:10px">'+
-    '<h3 style="margin-top:6px">全局（必有）</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_G.map(([k,l,t])=>k==='max_leverage'?'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input value="'+esc(E.g[k])+'" disabled style="width:90px"><span class="small" style="color:var(--mid)">取自蒸馏结果：'+rdFmt(E.g[k],t)+'</span></label>':'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('g_'+k,g[k],'自动 '+au[k])+'<span class="small" style="color:'+(E.src[k]==='user'?'var(--hi)':'var(--mid)')+'">'+(E.src[k]==='user'?'用户设定':'策略自动')+'：'+rdFmt(E.g[k],t)+'</span></label>').join('')+
+    '<h3 style="margin-top:6px">全局（必有）</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_G.map(([k,l,t])=>k==='max_leverage'?'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span><input value="'+esc(E.g[k])+'" disabled style="width:90px"><span class="small" style="color:var(--mid)">'+(S.bt&&S.bt.levSrc?'取自交易员的交易所设置（'+S.bt.levSrc.lev+'x '+S.bt.levSrc.mode+'）':'取自蒸馏策略')+'：'+rdFmt(E.g[k],t)+'</span></label>':'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('g_'+k,g[k],'自动 '+au[k])+'<span class="small" style="color:'+(E.src[k]==='user'?'var(--hi)':'var(--mid)')+'">'+(E.src[k]==='user'?'用户设定':'策略自动')+'：'+rdFmt(E.g[k],t)+'</span></label>').join('')+
     '<label class="grp small" style="gap:4px"><span class="mute">数据缺失时</span><select name="g_missing">'+Object.entries(RD_MISS).map(([k,l])=>'<option value="'+k+'"'+((g.missing||'skip')===k?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>'+
     '<h3 style="margin-top:10px">单品种 · '+esc(coin||'—')+'（可选）</h3><div class="row" style="gap:12px;flex-wrap:wrap">'+RD_A.filter(([k])=>k!=='max_leverage').map(([k,l])=>'<label class="grp small" style="gap:4px"><span class="mute">'+l+'</span>'+inp('a_'+k,a[k],'不设')+'</label>').join('')+'</div>'+
     (others.length?'<p class="small mute" style="margin-top:6px">其他品种已设置：'+others.map(([c,x])=>esc(c)+'（'+RD_A.filter(([k])=>rdNum(x[k])!=null).map(([k,l,t])=>l.replace(/（.*）/,'')+' '+rdFmt(x[k],t)).join('，')+'）').join('；')+'。改上面的“标的”就能编辑对应品种。</p>':'')+
@@ -1388,7 +1390,7 @@ function rdResult(r){
   const cnt={}; (r.risk_log||[]).forEach(e=>cnt[e.kind]=(cnt[e.kind]||0)+1);
   const rm=r.raw_metrics&&r.raw_metrics.full, cmp=rm?'不带风控时：收益 '+pct(rm.total_return)+'，最大回撤 '+pct(rm.max_drawdown)+'。':'';
   const nAuto=r.risk_src?Object.values(r.risk_src).filter(v=>v!=='user').length:null;
-  return '<div class="banner" style="margin-top:8px"><b>风控文档已执行</b>（'+esc(set||'只设了数据缺失处理')+(nAuto!=null?'；全局 '+nAuto+' 项为策略自动、'+(RD_G.length-nAuto)+' 项为用户设定':'')+'）。'+esc(cmp)+'触发：'+(Object.keys(cnt).length?Object.entries(cnt).map(([k,n])=>esc(k)+' '+n+' 次').join('，'):'无')+'。'+(r.halted?' <b style="color:var(--lo)">'+isoDay(r.halted.t)+' 停机：'+esc(r.halted.why)+'</b>，之后不再交易。':'')+
+  return '<div class="banner" style="margin-top:8px"><b>风控文档已执行</b>（'+esc(set||'只设了数据缺失处理')+(nAuto!=null?'；杠杆'+(S.bt&&S.bt.levSrc?'取自交易员交易所设置 '+S.bt.levSrc.lev+'x '+S.bt.levSrc.mode:'取自蒸馏策略')+'，其余 '+(nAuto-1)+' 项为策略自动、'+(RD_G.length-nAuto)+' 项为用户设定':'')+'）。'+esc(cmp)+'触发：'+(Object.keys(cnt).length?Object.entries(cnt).map(([k,n])=>esc(k)+' '+n+' 次').join('，'):'无')+'。'+(r.halted?' <b style="color:var(--lo)">'+isoDay(r.halted.t)+' 停机：'+esc(r.halted.why)+'</b>，之后不再交易。':'')+
     ((r.risk_log||[]).length?'<details style="margin-top:6px"><summary class="small">风控事件明细</summary><ul class="small">'+r.risk_log.slice(0,100).map(e=>'<li>'+isoDay(e.t)+' · '+esc(e.kind)+' · '+esc(e.note)+'</li>').join('')+'</ul></details>':'')+'</div>';
 }
 function mktPanel(){
@@ -1609,10 +1611,12 @@ async function credPrep(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join
     const m=t.match(/本次共取到 (\d+) 笔/); if(m) fills+=+m[1];
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 交易段（/.test(ln)?'seg':''; continue; } const c=ln.split(' | '); if(sec==='seg'&&c.length>=10&&ok(c[0])) seg.push({open:c[0].slice(0,10), close:ok(c[1])?c[1].slice(0,10):null, coin:c[2], side:/空/.test(c[3])?'short':'long', pnl:+String(c[10]||'').replace(/[^\d.-]/g,'')||0}); } }
   /* 仓位笔数按“加仓到减仓的一轮”计：日终持仓先净增加、再净减少算一笔；方向翻转也算一笔新的。数据来自仓位与资金记录里的每日持仓 */
-  let rounds=0; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A2')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec=false; const by={};
+  let rounds=0; const levSet={}; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A2')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec=false; const by={};
+    /* 交易员在交易所的杠杆设置（当前持仓里的“杠杆 3x cross”），回测杠杆以它为准 */
+    for(const mm of t.matchAll(/^- ([A-Za-z0-9]+) [多空][^\n]*?杠杆 (\d+(?:\.\d+)?)x ?(cross|isolated)?/gm)) levSet[mm[1].toUpperCase()]={lev:+mm[2], mode:mm[3]==='isolated'?'逐仓':'全仓'};
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 每日持仓变化/.test(ln); continue; } const c=ln.split(' | '); if(sec&&ok(c[0])&&c.length>=4&&Number.isFinite(+c[3])) (by[c[1]]=by[c[1]]||[]).push(+c[3]); }
     Object.values(by).forEach(ser=>{ let prev=0, st=null; ser.forEach(v=>{ const a=Math.abs(v), pa=Math.abs(prev); if(prev&&v&&Math.sign(v)!==Math.sign(prev)){ rounds++; st='up'; } else if(a>pa+1e-9) st='up'; else if(a<pa-1e-9){ if(st==='up') rounds++; st='down'; } prev=v; }); if(st==='up') rounds++; }); }
-  LAB.credData={key, seg, fills, rounds}; return LAB.credData; }
+  LAB.credData={key, seg, fills, rounds, levSet}; return LAB.credData; }
 const RULE_CLS=[['dir','方向',r=>/方向|只做多|只做空|不做空|不做多|双边/.test(r.if+r.then)&&!/风控|回避/.test(r.kind)],['entry','入场',r=>/开仓/.test(r.kind)],['exit','出场',r=>/平仓/.test(r.kind)],['size','仓位',r=>/仓位/.test(r.kind)],['risk','风险',r=>/风控|回避/.test(r.kind)]];
 const SRC_M=['C1','C2'], SRC_T=['B1','B2','B3'];
 function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=files.filter(isTradeFile), D=LAB.credData||{seg:[],fills:0};

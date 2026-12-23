@@ -174,10 +174,12 @@ async function credPrep(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join
     const m=t.match(/本次共取到 (\d+) 笔/); if(m) fills+=+m[1];
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 交易段（/.test(ln)?'seg':''; continue; } const c=ln.split(' | '); if(sec==='seg'&&c.length>=10&&ok(c[0])) seg.push({open:c[0].slice(0,10), close:ok(c[1])?c[1].slice(0,10):null, coin:c[2], side:/空/.test(c[3])?'short':'long', pnl:+String(c[10]||'').replace(/[^\d.-]/g,'')||0}); } }
   /* 仓位笔数按“加仓到减仓的一轮”计：日终持仓先净增加、再净减少算一笔；方向翻转也算一笔新的。数据来自仓位与资金记录里的每日持仓 */
-  let rounds=0; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A2')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec=false; const by={};
+  let rounds=0; const levSet={}; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A2')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let sec=false; const by={};
+    /* 交易员在交易所的杠杆设置（当前持仓里的“杠杆 3x cross”），回测杠杆以它为准 */
+    for(const mm of t.matchAll(/^- ([A-Za-z0-9]+) [多空][^\n]*?杠杆 (\d+(?:\.\d+)?)x ?(cross|isolated)?/gm)) levSet[mm[1].toUpperCase()]={lev:+mm[2], mode:mm[3]==='isolated'?'逐仓':'全仓'};
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 每日持仓变化/.test(ln); continue; } const c=ln.split(' | '); if(sec&&ok(c[0])&&c.length>=4&&Number.isFinite(+c[3])) (by[c[1]]=by[c[1]]||[]).push(+c[3]); }
     Object.values(by).forEach(ser=>{ let prev=0, st=null; ser.forEach(v=>{ const a=Math.abs(v), pa=Math.abs(prev); if(prev&&v&&Math.sign(v)!==Math.sign(prev)){ rounds++; st='up'; } else if(a>pa+1e-9) st='up'; else if(a<pa-1e-9){ if(st==='up') rounds++; st='down'; } prev=v; }); if(st==='up') rounds++; }); }
-  LAB.credData={key, seg, fills, rounds}; return LAB.credData; }
+  LAB.credData={key, seg, fills, rounds, levSet}; return LAB.credData; }
 const RULE_CLS=[['dir','方向',r=>/方向|只做多|只做空|不做空|不做多|双边/.test(r.if+r.then)&&!/风控|回避/.test(r.kind)],['entry','入场',r=>/开仓/.test(r.kind)],['exit','出场',r=>/平仓/.test(r.kind)],['size','仓位',r=>/仓位/.test(r.kind)],['risk','风险',r=>/风控|回避/.test(r.kind)]];
 const SRC_M=['C1','C2'], SRC_T=['B1','B2','B3'];
 function credScore(){ const p=S.p, files=p.files||[], items=liveItems(), trade=files.filter(isTradeFile), D=LAB.credData||{seg:[],fills:0};
