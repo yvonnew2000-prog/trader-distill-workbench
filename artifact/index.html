@@ -110,7 +110,7 @@ pre.md{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line
   <div class="top">
     <div class="t">
       <h1>交易员蒸馏工作台</h1>
-      <p class="mute small">上传资料或输入 Hyperliquid 地址 → 识别 → 提取与校对 → If-Then 门禁 → Skill V1。资料只存在你自己账户的私有空间。</p>
+      <p class="mute small">上传资料或输入 Hyperliquid 地址 → 识别 → 提取与校对 → If-Then 门禁 → Skill。资料只存在你自己账户的私有空间。</p>
     </div>
     <div class="row" id="proj"></div>
   </div>
@@ -456,7 +456,7 @@ const STEPS = [
   {n:'3',key:'ident',label:'识别与环境数据'},
   {n:'4',key:'review',label:'提取与校对'},
   {n:'5',key:'rules',label:'If-Then 门禁'},
-  {n:'6',key:'skill',label:'Skill V1'},
+  {n:'6',key:'skill',label:'Skill'},
   {n:'7–10',key:'later',label:'回测'}
 ];
 
@@ -879,7 +879,7 @@ function evalRule(r){
 const TIER = {in:['采纳','hi'], watch:['观察区','mid'], out:['剔除','lo']};
 async function saveRules(){ try{ await store.set(P.misc(S.pid,'rules'), S.rules); }catch(e){ dbFail(e); } }
 
-/* ---------- 步骤 6：Skill V1 ---------- */
+/* ---------- 步骤 6：Skill（版本号 = 生成次数） ---------- */
 function completeness(){
   const rules=(S.rules&&S.rules.rules)||[]; const ev=rules.map(r=>Object.assign({},r,evalRule(r)));
   const rows=SUBS.map(s=>{ const nf=S.p.files.filter(f=>effSub(f)===s.id).length; const ni=liveItems().filter(i=>i.sub===s.id).length; const fids=new Set(S.p.files.filter(f=>effSub(f)===s.id).map(f=>f.id)); const hits=r=>r.sub===s.id || r.ev.some(i=>i.sub===s.id || fids.has(i.fid)); const a=ev.filter(r=>r.tier==='in'&&hits(r)).length; const w=ev.filter(r=>r.tier==='watch'&&hits(r)).length;
@@ -904,8 +904,8 @@ async function buildSkill(){
   const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+(r.perf?'，实际表现 '+(r.perf.adj>0?'+':'')+r.perf.adj+(r.perf.bt?'（回测 '+r.perf.bt.n+' 轮，累计 '+Math.round(r.perf.bt.ret*1000)/10+'%）':'')+(r.perf.ai&&r.perf.ai.note?'（K 线复盘：'+r.perf.ai.note+'）':''):'')+'）').join('\n');
   const watch=c.ev.filter(r=>r.tier==='watch').map(r=>'- '+r.id+' IF '+r.if+' THEN '+r.then+'（'+r.why+'）').join('\n')||'（无）';
   const cutoff=S.p.files.map(f=>f.ident&&f.ident.end||'').filter(Boolean).sort().pop()||today();
-  const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V1，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(typeof posLine==='function'?posLine():'')+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
-    '输出结构：\n---\nname: 小写英文和连字符的短名，以 -v1 结尾\ndescription: 一句话说明什么情况下使用这个 Skill\n---\n# '+S.p.name+' 交易 Skill V1\n## 适用范围（资产、周期）\n## 决策框架（按 开仓 / 仓位 / 平仓 分小节，每条写成 IF … THEN …，保留规则编号，标注证据条数和是否“未验证”）\n## 仓位与杠杆（链上实测）（用上面“仓位与杠杆（链上实测）”的数字逐条列出：交易所杠杆设置、账户实际杠杆常态与上限、每次加仓占净值比例、一轮最多几批；注明这是他实际怎么做的，不是建议；没有这组数据就写“无链上仓位数据”）\n## 风控与回避规则（弱点改写的护栏放这里，说明来自哪类资料）\n## 交易员画像（性格、风险偏好、盲点）\n## 使用方式（Agent 收到什么输入、按什么顺序检查规则、输出什么格式的决策；检查顺序第一步固定写“先检查风控文档（全局、再单品种），任何一条触发都优先于本 Skill 的规则”）\n## 局限（资料截止时间、未覆盖的类别、观察区规则、未回测）\n只输出 Markdown 正文，不要代码围栏。'+scopePrompt();
+  const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V'+((S.p.ver||0)+1)+'，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(typeof posLine==='function'?posLine():'')+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
+    '输出结构：\n---\nname: 小写英文和连字符的短名，以 -v'+((S.p.ver||0)+1)+' 结尾\ndescription: 一句话说明什么情况下使用这个 Skill\n---\n# '+S.p.name+' 交易 Skill V'+((S.p.ver||0)+1)+'\n## 适用范围（资产、周期）\n## 决策框架（按 开仓 / 仓位 / 平仓 分小节，每条写成 IF … THEN …，保留规则编号，标注证据条数和是否“未验证”）\n## 仓位与杠杆（链上实测）（用上面“仓位与杠杆（链上实测）”的数字逐条列出：交易所杠杆设置、账户实际杠杆常态与上限、每次加仓占净值比例、一轮最多几批；注明这是他实际怎么做的，不是建议；没有这组数据就写“无链上仓位数据”）\n## 风控与回避规则（弱点改写的护栏放这里，说明来自哪类资料）\n## 交易员画像（性格、风险偏好、盲点）\n## 使用方式（Agent 收到什么输入、按什么顺序检查规则、输出什么格式的决策；检查顺序第一步固定写“先检查风控文档（全局、再单品种），任何一条触发都优先于本 Skill 的规则”）\n## 局限（资料截止时间、未覆盖的类别、观察区规则、未回测）\n只输出 Markdown 正文，不要代码围栏。'+scopePrompt();
   try{
     const r=await ask(prompt,{modelTier:'complex', json:false, onText:({text})=>{ S.live=text; const el=$('#live'); if(el) el.textContent=text; }});
     const sp=scopeParse(r.text); const v=(S.p.ver||0)+1; const doc={v, scope:sp.scope, md:sp.md.replace(/^```(?:markdown|md)?\n?|```\s*$/g,'').trim(), report:reportMd(c), at:Date.now(), cutoff, nRules:inR.length, nWatch:c.ev.filter(x=>x.tier==='watch').length, pct:c.pct, reviewSkipped:!!S.p.reviewSkipped, truncated:!!r.truncated};
