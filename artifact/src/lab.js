@@ -340,6 +340,10 @@ async function posStats(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join
     const ap=adds.map(([d,v])=>{ const e=eqAt(d); return e>1000?v/e:null; }).filter(x=>x!=null);
     out.addDays=[...new Set(adds.map(x=>x[0]))];
     if(ap.length>=3) out.add={n:ap.length, med:posQ(ap,.5), p25:posQ(ap,.25), p75:posQ(ap,.75), usdMed:Math.round(posQ(adds.map(x=>x[1]),.5)), rounds:runs.length, runMed:posQ(runs,.5), runMax:runs.length?Math.max(...runs):null}; }
+  /* 加仓前一日涨跌：来自“逐日加仓 / 减仓明细”（前1日涨跌列） */
+  { let n=0, neg=0; for(const f of (S.p.files||[]).filter(f=>f.api)){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let on=false;
+      for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ on=/^## 逐日加仓/.test(ln); continue; } const c=ln.split(' | ').map(x=>x.trim()); if(on&&okd(c[0])&&/^加多/.test(c[2]||'')&&c.length>=6){ n++; if(/^-/.test(c[5])) neg++; } } }
+    if(n>=10&&out.add) Object.assign(out.add, {downN:n, downShare:neg/n}); }
   /* 每段加仓次数、最大名义：来自 A1 交易段 */
   const segs=[]; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A1')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let on=false; out.fid=out.fid||f.id;
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ on=/^## 交易段（/.test(ln); continue; } const c=ln.split(' | ').map(x=>x.trim()); if(on&&okd(c[0])&&c.length>=8){ const n=posNum(c[5]), nt=posNum(String(c[7]).replace(/USD/,'')); if(Number.isFinite(n)) segs.push({coin:c[2], side:/空/.test(c[3])?'short':'long', adds:n, notional:nt, open:c[0].slice(0,10), close:okd(c[1])?c[1].slice(0,10):'9999'}); } } }
@@ -349,7 +353,7 @@ function posFacts(P){ if(!P) return []; const F=[];
   Object.entries(P.coins||{}).forEach(([c,v])=>F.push({k:'lev', asset:c, text:'仓位与杠杆（链上实测）：'+c+' 交易所杠杆设置 '+v.lev+'x '+v.mode+'（导出时的设置，只是上限；回测杠杆上限以此为准）'}));
   if(P.acct){ const a=P.acct; F.push({k:'acct', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：账户实际杠杆（总名义 ÷ 净值，'+a.n+' 天）中位 '+a.med+' 倍、75% 分位 '+a.p75+' 倍、90% 分位 '+a.p90+' 倍、最高 '+a.max+' 倍（'+a.maxDay+'）；前半段平均 '+a.early+' 倍，后半段 '+a.late+' 倍'});
     if(a.passive) F.push({k:'passive', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：自 '+a.passiveFrom+' 起有 '+a.passive+' 天杠杆高于 90% 分位且净值比峰值低 20% 以上，属净值缩水导致的被动高杠杆，不是主动加杠杆'}); }
-  if(P.add){ const d=P.add; F.push({k:'add', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：单日加多金额占当时净值中位 '+pc(d.med)+'（25%–75% 分位 '+pc(d.p25)+'–'+pc(d.p75)+'，'+d.n+' 天），中位金额约 '+fmtN(d.usdMed)+' USD'+(d.rounds?'；多头按“加仓到减仓”算共 '+d.rounds+' 轮，每轮加仓天数中位 '+d.runMed+' 天、最多 '+d.runMax+' 天':'')}); }
+  if(P.add){ const d=P.add; F.push({k:'add', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：单日加多金额占当时净值中位 '+pc(d.med)+'（25%–75% 分位 '+pc(d.p25)+'–'+pc(d.p75)+'，'+d.n+' 天），中位金额约 '+fmtN(d.usdMed)+' USD'+(d.downShare!=null?'；'+d.downN+' 个加多日里 '+pc(d.downShare)+' 是在前一日下跌之后':'')+(d.rounds?'；多头按“加仓到减仓”算共 '+d.rounds+' 轮，每轮加仓天数中位 '+d.runMed+' 天、最多 '+d.runMax+' 天':'')}); }
   if(P.seg){ const s=P.seg; F.push({k:'seg', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：多头交易段（开仓到归零）'+s.n+' 段，每段加仓天数中位 '+s.medDays+' 天、最多 '+s.maxDays+' 天，每段成交加仓 '+s.medAdds+' 笔（中位）、最多 '+s.maxAdds+' 笔，每段最大名义中位约 '+fmtN(s.medNotional)+' USD'+(s.shorts?'；另有空头段 '+s.shorts+' 段':'')}); }
   return F; }
 const posLine=()=>{ const F=posFacts(LAB.pos); return F.length?'\n仓位与杠杆（链上实测，系统从交易数据复算，优先级高于言论和假设）：\n'+F.map(x=>'- '+x.text.replace(/^仓位与杠杆（链上实测）：/,'')).join('\n')+'\n':''; };

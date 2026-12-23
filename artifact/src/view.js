@@ -28,8 +28,18 @@ function btPrompt(){
   '可用指标 feature：\n'+Object.entries(BT_FEATS).filter(([k])=>{ const off=(S.p.dimsOff||[]); return k.startsWith('funding')?!off.includes('deriv'):!off.includes('price'); }).map(([k,v])=>'- '+k+'：'+v).join('\n')+(dimsPrompt()?'\n'+dimsPrompt():'')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
   '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"label":"R4","feature":"rsi_14","op":">","value":70}]},"scale_out":{"steps":1,"gap_bars":1}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
   '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；规则写的是分批减仓、阶梯式减仓、连续几天卖出时，用 exit.scale_out：steps 是分几批卖完，gap_bars 是每批间隔几根 K 线，离场条件触发后按批卖出，不要简化成一次性全平；只有规则明确要求一次清仓的条件组才加 "full":true；规则只要求一次性平仓时 steps 填 1；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
-  (typeof posLine==='function'&&posLine()?posLine()+'仓位参数必须用上面的链上实测值：size_per_tranche 取“单日加多金额占净值”的中位数，tranches 取“多头交易段每段加仓天数”的中位数（一个持仓从开仓到归零最多加几次），tranche_gap_bars 取 1；如果 size_per_tranche × tranches 明显低于账户实际杠杆的 90% 分位，在 notes 里说明，max_leverage 取交易所杠杆设置；deleverage.leverage_above 只在有降杠杆规则时才设。不要另设保守假设，并在 notes 写明取值来源。\n\n':'')+'交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
+  (typeof posLine==='function'&&posLine()?posLine()+'仓位参数必须用上面的链上实测值：size_per_tranche 取“单日加多金额占净值”的中位数，tranches 取 账户实际杠杆 90% 分位 ÷ size_per_tranche 的整数（加满 ≈ 他实际用到的杠杆；系统会再按这个公式校准），tranche_gap_bars 取 1，max_leverage 取交易所杠杆设置；deleverage.leverage_above 只在有降杠杆规则时才设。不要另设保守假设，并在 notes 写明取值来源。\n\n':'')+'交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
 }
+/* 多头仓位按链上实测校准：每批 = 单日加多占净值中位数；批数 = 账户杠杆 90% 分位 ÷ 每批（加满 ≈ 他实际用到的杠杆） */
+function posCalib(st){ const P=typeof LAB!=='undefined'&&LAB.pos; if(!P||!P.add||!P.acct||!st||!st.long||!st.long.enabled) return null;
+  const size=Math.round(P.add.med*1000)/1000, n=Math.max(1, Math.min(60, Math.round(P.acct.p90/size)));
+  /* 持仓期间的加仓节奏：他大部分加仓发生在前一日下跌之后（≥60%）时，持仓中按“前一日下跌”加仓，不再要求开仓条件每天都成立 */
+  /* 开仓各条件组共有的排除条件（如“不在深度回撤中加仓”）也带进加仓条件 */
+  const grp=(st.long.entry&&(st.long.entry.any||[st.long.entry]))||[], key=c=>JSON.stringify([c.feature,c.op,c.value]);
+  const common=grp.length?(grp[0].all||[]).filter(c=>c.feature&&grp.every(g=>(g.all||[]).some(d=>key(d)===key(c)))&&/>/.test(c.op)):[];
+  const aw=P.add.downShare!=null&&P.add.downShare>=0.6?{label:'链上加仓节奏', all:[{feature:'ret_1', op:'<', value:0}, ...common]}:null;
+  const ch=st.long.size_per_tranche!==size||st.long.tranches!==n||st.long.tranche_gap_bars!==1||JSON.stringify(st.long.add_when||null)!==JSON.stringify(aw); st.long.size_per_tranche=size; st.long.tranches=n; st.long.tranche_gap_bars=1; if(aw) st.long.add_when=aw; else delete st.long.add_when;
+  return {size, n, full:Math.round(size*n*100)/100, p90:P.acct.p90, ch, aw:!!aw, down:P.add.downShare}; }
 async function btConvert(){
   if(S.busy) return; S.busy='把 Skill 翻译成回测策略'; S.ctl=new AbortController(); S.stop=false; render();
   try{
@@ -37,7 +47,7 @@ async function btConvert(){
     const r=await ask(btPrompt(),{modelTier:'complex'});
     if(!r||!r.strategy) throw {code:'invalid_json'};
     const st=r.strategy; st.asset=String(st.asset||S.bt.cfg.asset||'BTC').toUpperCase(); let levNote=''; if(typeof credPrep==='function'){ try{ const L=((await credPrep()).levSet||{})[st.asset]; if(L){ st.risk=Object.assign({}, st.risk, {max_leverage:L.lev}); levNote='max_leverage 固定取交易员在交易所的杠杆设置（'+L.lev+'x '+L.mode+'，链上仓位数据）。'; } }catch(_){} }
-    S.bt.strategy=st; S.bt.text=JSON.stringify(st,null,2); S.bt.mapped=Array.isArray(r.mapped)?r.mapped:[]; S.bt.untrans=Array.isArray(r.untranslatable)?r.untranslatable:[]; S.bt.notes=levNote+String(r.notes||'');
+    S.bt.strategy=st; S.bt.text=JSON.stringify(st,null,2); S.bt.mapped=Array.isArray(r.mapped)?r.mapped:[]; S.bt.untrans=Array.isArray(r.untranslatable)?r.untranslatable:[]; const pc=posCalib(st); if(pc){ S.bt.text=JSON.stringify(st,null,2); levNote+='多头仓位按链上实测校准：每批 '+Math.round(pc.size*1000)/10+'%（单日加多占净值中位）× 最多 '+pc.n+' 批，加满约 '+pc.full+' 倍（≈ 账户杠杆 90% 分位 '+pc.p90+' 倍）'+(pc.aw?'；持仓期间按“前一日下跌”加仓（他 '+Math.round(pc.down*100)+'% 的加多发生在下跌日后）':'')+'。'; } S.bt.notes=levNote+String(r.notes||'');
     S.bt.cfg.asset=st.asset; S.bt.skillV=(curSkill()||{}).v||null; S.bt.result=null; S.bt.err=null; await btSave(); note('策略已生成，可以检查和修改 JSON，然后运行回测。','ok');
   }catch(e){ console.error('btConvert', e); note(e&&e.code?sampleErr(e):'生成策略失败：'+(e&&e.message||e),'err'); }
   finally{ S.busy=null; S.ctl=null; render(); }
@@ -56,6 +66,7 @@ async function btRun(){
   try{
     const prod=prodGet(), fr=PRODUCT.feeRate(prod), spot=prod.kind==='spot', st2=PRODUCT.constrain(st, prod);
     /* 杠杆以交易员在交易所的设置为准（链上仓位数据），没有这项数据才用策略里的值 */
+    if(typeof posStats==='function'){ try{ await posStats(); const pc=posCalib(st2); if(pc&&pc.ch){ const s0=JSON.parse(S.bt.text); posCalib(s0); S.bt.text=JSON.stringify(s0,null,2); note('多头仓位已按链上实测校准：每批 '+Math.round(pc.size*1000)/10+'% × 最多 '+pc.n+' 批，加满约 '+pc.full+' 倍'+(pc.aw?'，持仓期间按“前一日下跌”加仓':'')+'。',''); } }catch(_){} }
     let levSrc=null; if(!spot&&typeof credPrep==='function'){ try{ const L=((await credPrep()).levSet||{})[coin]; if(L){ st2.risk=Object.assign({}, st2.risk, {max_leverage:L.lev}); levSrc=L; } }catch(_){} } S.bt.levSrc=levSrc;
     const base0={capital:+c.capital, slippage:(+c.slippage)/100, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null};
     const costs={fee:fr.rate/100, use_funding:!spot&&!!c.use_funding};

@@ -391,7 +391,9 @@ function run(bars, funding, s, cfg){
     for(const [side,key] of [[1,'long'],[-1,'short']]){
       const x=s[key]||{}; if(!x.enabled||!(p.side===0||p.side===side)) continue;
       if(p.side===side&&(p.tranches>=(+x.tranches||1)||i-p.last_add_i<(+x.tranche_gap_bars||1))) continue;
-      if(check(x.entry,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),why(x.entry,f,'开仓条件')]); break; }
+      /* 已持有同向仓位时，有 add_when 就按 add_when 加仓（交易员持仓期间的加仓节奏），否则仍按开仓条件 */
+      const cond=(p.side===side&&x.add_when)?x.add_when:x.entry;
+      if(check(cond,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),why(cond,f,p.side===side&&x.add_when?'加仓条件':'开仓条件')]); break; }
     }
   }
   if(p.side&&curve.length){ const last=idx[Math.min(curve.length,idx.length)-1]; close(1,bars[last].c,'回测结束',last); curve[curve.length-1].eq=cash; }
@@ -1121,8 +1123,18 @@ function btPrompt(){
   '可用指标 feature：\n'+Object.entries(BT_FEATS).filter(([k])=>{ const off=(S.p.dimsOff||[]); return k.startsWith('funding')?!off.includes('deriv'):!off.includes('price'); }).map(([k,v])=>'- '+k+'：'+v).join('\n')+(dimsPrompt()?'\n'+dimsPrompt():'')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
   '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"label":"R4","feature":"rsi_14","op":">","value":70}]},"scale_out":{"steps":1,"gap_bars":1}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
   '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；规则写的是分批减仓、阶梯式减仓、连续几天卖出时，用 exit.scale_out：steps 是分几批卖完，gap_bars 是每批间隔几根 K 线，离场条件触发后按批卖出，不要简化成一次性全平；只有规则明确要求一次清仓的条件组才加 "full":true；规则只要求一次性平仓时 steps 填 1；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
-  (typeof posLine==='function'&&posLine()?posLine()+'仓位参数必须用上面的链上实测值：size_per_tranche 取“单日加多金额占净值”的中位数，tranches 取“多头交易段每段加仓天数”的中位数（一个持仓从开仓到归零最多加几次），tranche_gap_bars 取 1；如果 size_per_tranche × tranches 明显低于账户实际杠杆的 90% 分位，在 notes 里说明，max_leverage 取交易所杠杆设置；deleverage.leverage_above 只在有降杠杆规则时才设。不要另设保守假设，并在 notes 写明取值来源。\n\n':'')+'交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
+  (typeof posLine==='function'&&posLine()?posLine()+'仓位参数必须用上面的链上实测值：size_per_tranche 取“单日加多金额占净值”的中位数，tranches 取 账户实际杠杆 90% 分位 ÷ size_per_tranche 的整数（加满 ≈ 他实际用到的杠杆；系统会再按这个公式校准），tranche_gap_bars 取 1，max_leverage 取交易所杠杆设置；deleverage.leverage_above 只在有降杠杆规则时才设。不要另设保守假设，并在 notes 写明取值来源。\n\n':'')+'交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
 }
+/* 多头仓位按链上实测校准：每批 = 单日加多占净值中位数；批数 = 账户杠杆 90% 分位 ÷ 每批（加满 ≈ 他实际用到的杠杆） */
+function posCalib(st){ const P=typeof LAB!=='undefined'&&LAB.pos; if(!P||!P.add||!P.acct||!st||!st.long||!st.long.enabled) return null;
+  const size=Math.round(P.add.med*1000)/1000, n=Math.max(1, Math.min(60, Math.round(P.acct.p90/size)));
+  /* 持仓期间的加仓节奏：他大部分加仓发生在前一日下跌之后（≥60%）时，持仓中按“前一日下跌”加仓，不再要求开仓条件每天都成立 */
+  /* 开仓各条件组共有的排除条件（如“不在深度回撤中加仓”）也带进加仓条件 */
+  const grp=(st.long.entry&&(st.long.entry.any||[st.long.entry]))||[], key=c=>JSON.stringify([c.feature,c.op,c.value]);
+  const common=grp.length?(grp[0].all||[]).filter(c=>c.feature&&grp.every(g=>(g.all||[]).some(d=>key(d)===key(c)))&&/>/.test(c.op)):[];
+  const aw=P.add.downShare!=null&&P.add.downShare>=0.6?{label:'链上加仓节奏', all:[{feature:'ret_1', op:'<', value:0}, ...common]}:null;
+  const ch=st.long.size_per_tranche!==size||st.long.tranches!==n||st.long.tranche_gap_bars!==1||JSON.stringify(st.long.add_when||null)!==JSON.stringify(aw); st.long.size_per_tranche=size; st.long.tranches=n; st.long.tranche_gap_bars=1; if(aw) st.long.add_when=aw; else delete st.long.add_when;
+  return {size, n, full:Math.round(size*n*100)/100, p90:P.acct.p90, ch, aw:!!aw, down:P.add.downShare}; }
 async function btConvert(){
   if(S.busy) return; S.busy='把 Skill 翻译成回测策略'; S.ctl=new AbortController(); S.stop=false; render();
   try{
@@ -1130,7 +1142,7 @@ async function btConvert(){
     const r=await ask(btPrompt(),{modelTier:'complex'});
     if(!r||!r.strategy) throw {code:'invalid_json'};
     const st=r.strategy; st.asset=String(st.asset||S.bt.cfg.asset||'BTC').toUpperCase(); let levNote=''; if(typeof credPrep==='function'){ try{ const L=((await credPrep()).levSet||{})[st.asset]; if(L){ st.risk=Object.assign({}, st.risk, {max_leverage:L.lev}); levNote='max_leverage 固定取交易员在交易所的杠杆设置（'+L.lev+'x '+L.mode+'，链上仓位数据）。'; } }catch(_){} }
-    S.bt.strategy=st; S.bt.text=JSON.stringify(st,null,2); S.bt.mapped=Array.isArray(r.mapped)?r.mapped:[]; S.bt.untrans=Array.isArray(r.untranslatable)?r.untranslatable:[]; S.bt.notes=levNote+String(r.notes||'');
+    S.bt.strategy=st; S.bt.text=JSON.stringify(st,null,2); S.bt.mapped=Array.isArray(r.mapped)?r.mapped:[]; S.bt.untrans=Array.isArray(r.untranslatable)?r.untranslatable:[]; const pc=posCalib(st); if(pc){ S.bt.text=JSON.stringify(st,null,2); levNote+='多头仓位按链上实测校准：每批 '+Math.round(pc.size*1000)/10+'%（单日加多占净值中位）× 最多 '+pc.n+' 批，加满约 '+pc.full+' 倍（≈ 账户杠杆 90% 分位 '+pc.p90+' 倍）'+(pc.aw?'；持仓期间按“前一日下跌”加仓（他 '+Math.round(pc.down*100)+'% 的加多发生在下跌日后）':'')+'。'; } S.bt.notes=levNote+String(r.notes||'');
     S.bt.cfg.asset=st.asset; S.bt.skillV=(curSkill()||{}).v||null; S.bt.result=null; S.bt.err=null; await btSave(); note('策略已生成，可以检查和修改 JSON，然后运行回测。','ok');
   }catch(e){ console.error('btConvert', e); note(e&&e.code?sampleErr(e):'生成策略失败：'+(e&&e.message||e),'err'); }
   finally{ S.busy=null; S.ctl=null; render(); }
@@ -1149,6 +1161,7 @@ async function btRun(){
   try{
     const prod=prodGet(), fr=PRODUCT.feeRate(prod), spot=prod.kind==='spot', st2=PRODUCT.constrain(st, prod);
     /* 杠杆以交易员在交易所的设置为准（链上仓位数据），没有这项数据才用策略里的值 */
+    if(typeof posStats==='function'){ try{ await posStats(); const pc=posCalib(st2); if(pc&&pc.ch){ const s0=JSON.parse(S.bt.text); posCalib(s0); S.bt.text=JSON.stringify(s0,null,2); note('多头仓位已按链上实测校准：每批 '+Math.round(pc.size*1000)/10+'% × 最多 '+pc.n+' 批，加满约 '+pc.full+' 倍'+(pc.aw?'，持仓期间按“前一日下跌”加仓':'')+'。',''); } }catch(_){} }
     let levSrc=null; if(!spot&&typeof credPrep==='function'){ try{ const L=((await credPrep()).levSet||{})[coin]; if(L){ st2.risk=Object.assign({}, st2.risk, {max_leverage:L.lev}); levSrc=L; } }catch(_){} } S.bt.levSrc=levSrc;
     const base0={capital:+c.capital, slippage:(+c.slippage)/100, start_ms:startMs, end_ms:e0, is_start:c.is_start?Date.parse(c.is_start):null, is_end:c.is_end?Date.parse(c.is_end)+864e5-1:null};
     const costs={fee:fr.rate/100, use_funding:!spot&&!!c.use_funding};
@@ -1793,6 +1806,10 @@ async function posStats(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join
     const ap=adds.map(([d,v])=>{ const e=eqAt(d); return e>1000?v/e:null; }).filter(x=>x!=null);
     out.addDays=[...new Set(adds.map(x=>x[0]))];
     if(ap.length>=3) out.add={n:ap.length, med:posQ(ap,.5), p25:posQ(ap,.25), p75:posQ(ap,.75), usdMed:Math.round(posQ(adds.map(x=>x[1]),.5)), rounds:runs.length, runMed:posQ(runs,.5), runMax:runs.length?Math.max(...runs):null}; }
+  /* 加仓前一日涨跌：来自“逐日加仓 / 减仓明细”（前1日涨跌列） */
+  { let n=0, neg=0; for(const f of (S.p.files||[]).filter(f=>f.api)){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let on=false;
+      for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ on=/^## 逐日加仓/.test(ln); continue; } const c=ln.split(' | ').map(x=>x.trim()); if(on&&okd(c[0])&&/^加多/.test(c[2]||'')&&c.length>=6){ n++; if(/^-/.test(c[5])) neg++; } } }
+    if(n>=10&&out.add) Object.assign(out.add, {downN:n, downShare:neg/n}); }
   /* 每段加仓次数、最大名义：来自 A1 交易段 */
   const segs=[]; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A1')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let on=false; out.fid=out.fid||f.id;
     for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ on=/^## 交易段（/.test(ln); continue; } const c=ln.split(' | ').map(x=>x.trim()); if(on&&okd(c[0])&&c.length>=8){ const n=posNum(c[5]), nt=posNum(String(c[7]).replace(/USD/,'')); if(Number.isFinite(n)) segs.push({coin:c[2], side:/空/.test(c[3])?'short':'long', adds:n, notional:nt, open:c[0].slice(0,10), close:okd(c[1])?c[1].slice(0,10):'9999'}); } } }
@@ -1802,7 +1819,7 @@ function posFacts(P){ if(!P) return []; const F=[];
   Object.entries(P.coins||{}).forEach(([c,v])=>F.push({k:'lev', asset:c, text:'仓位与杠杆（链上实测）：'+c+' 交易所杠杆设置 '+v.lev+'x '+v.mode+'（导出时的设置，只是上限；回测杠杆上限以此为准）'}));
   if(P.acct){ const a=P.acct; F.push({k:'acct', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：账户实际杠杆（总名义 ÷ 净值，'+a.n+' 天）中位 '+a.med+' 倍、75% 分位 '+a.p75+' 倍、90% 分位 '+a.p90+' 倍、最高 '+a.max+' 倍（'+a.maxDay+'）；前半段平均 '+a.early+' 倍，后半段 '+a.late+' 倍'});
     if(a.passive) F.push({k:'passive', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：自 '+a.passiveFrom+' 起有 '+a.passive+' 天杠杆高于 90% 分位且净值比峰值低 20% 以上，属净值缩水导致的被动高杠杆，不是主动加杠杆'}); }
-  if(P.add){ const d=P.add; F.push({k:'add', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：单日加多金额占当时净值中位 '+pc(d.med)+'（25%–75% 分位 '+pc(d.p25)+'–'+pc(d.p75)+'，'+d.n+' 天），中位金额约 '+fmtN(d.usdMed)+' USD'+(d.rounds?'；多头按“加仓到减仓”算共 '+d.rounds+' 轮，每轮加仓天数中位 '+d.runMed+' 天、最多 '+d.runMax+' 天':'')}); }
+  if(P.add){ const d=P.add; F.push({k:'add', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：单日加多金额占当时净值中位 '+pc(d.med)+'（25%–75% 分位 '+pc(d.p25)+'–'+pc(d.p75)+'，'+d.n+' 天），中位金额约 '+fmtN(d.usdMed)+' USD'+(d.downShare!=null?'；'+d.downN+' 个加多日里 '+pc(d.downShare)+' 是在前一日下跌之后':'')+(d.rounds?'；多头按“加仓到减仓”算共 '+d.rounds+' 轮，每轮加仓天数中位 '+d.runMed+' 天、最多 '+d.runMax+' 天':'')}); }
   if(P.seg){ const s=P.seg; F.push({k:'seg', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：多头交易段（开仓到归零）'+s.n+' 段，每段加仓天数中位 '+s.medDays+' 天、最多 '+s.maxDays+' 天，每段成交加仓 '+s.medAdds+' 笔（中位）、最多 '+s.maxAdds+' 笔，每段最大名义中位约 '+fmtN(s.medNotional)+' USD'+(s.shorts?'；另有空头段 '+s.shorts+' 段':'')}); }
   return F; }
 const posLine=()=>{ const F=posFacts(LAB.pos); return F.length?'\n仓位与杠杆（链上实测，系统从交易数据复算，优先级高于言论和假设）：\n'+F.map(x=>'- '+x.text.replace(/^仓位与杠杆（链上实测）：/,'')).join('\n')+'\n':''; };

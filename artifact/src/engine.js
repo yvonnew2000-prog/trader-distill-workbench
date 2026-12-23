@@ -134,7 +134,9 @@ function run(bars, funding, s, cfg){
     for(const [side,key] of [[1,'long'],[-1,'short']]){
       const x=s[key]||{}; if(!x.enabled||!(p.side===0||p.side===side)) continue;
       if(p.side===side&&(p.tranches>=(+x.tranches||1)||i-p.last_add_i<(+x.tranche_gap_bars||1))) continue;
-      if(check(x.entry,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),why(x.entry,f,'开仓条件')]); break; }
+      /* 已持有同向仓位时，有 add_when 就按 add_when 加仓（交易员持仓期间的加仓节奏），否则仍按开仓条件 */
+      const cond=(p.side===side&&x.add_when)?x.add_when:x.entry;
+      if(check(cond,f)){ pending.push(['open',side,+(x.size_per_tranche||0.5),why(cond,f,p.side===side&&x.add_when?'加仓条件':'开仓条件')]); break; }
     }
   }
   if(p.side&&curve.length){ const last=idx[Math.min(curve.length,idx.length)-1]; close(1,bars[last].c,'回测结束',last); curve[curve.length-1].eq=cash; }
