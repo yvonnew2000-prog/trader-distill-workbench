@@ -600,6 +600,8 @@ async function extractAll(){
         done++; S.prog={done,total}; logLine(f.name+' 第 '+(k+1)+'/'+n+' 段：'+items.length+' 条'); render();
       }catch(e){ if(e&&e.code){ note(sampleErr(e),'err'); if(e.code!=='invalid_json'&&e.code!=='refused'&&e.code!=='empty_completion'&&e.code!=='prompt_too_large') S.stop=true; } else note('提取失败：'+(e.message||e),'err'); logLine(f.name+' 第 '+(k+1)+' 段失败'); }
     });
+    /* 仓位与杠杆：从链上数据复算，写成条目，和其他条目一起进入校对与门禁 */
+    if(!S.stop && typeof posInject==='function'){ try{ const n=await posInject(); if(n) logLine('仓位与杠杆（链上实测）：'+n+' 条'); }catch(_){} }
     if(!S.stop && liveItems().length>1){ S.busy='交叉核对中'; render(); await crossCheck(); }
   }finally{ S.busy=null; S.ctl=null; S.prog=null; render(); }
 }
@@ -645,6 +647,7 @@ function eligible(){
 /* ---------- 步骤 5：If-Then ---------- */
 async function buildRules(){
   const ev=eligible(); if(!ev.length){ note('没有可用于生成规则的信息条目。先确认一些条目，或补充资料。','err'); return; }
+  if(typeof posStats==='function'){ try{ await posStats(); }catch(_){} }
   S.busy='生成 If-Then 中'; S.stop=false; S.ctl=new AbortController(); S.view='rules'; S.live=''; render();
   const lines=ev.map(i=>[i.id,evTier(i)+' '+EVTNAME(evTier(i)),i.kind,i.event_time||'-',i.asset||'-',i.dir||'-',scoreOf(i).v,i.unverified?'未验证':'已确认',i.text.slice(0, ev.length>300?70:140)].join(' | ')).join('\n');
   const evIds=new Set(ev.map(i=>i.id));
@@ -654,7 +657,7 @@ async function buildRules(){
     '5. 检验框架：B 类复盘、以及 C 类里引用具体案例的结论，先写成可证伪的 hypothesis，再在现有条目范围内按六项检验（事前证据、交易记录对照、信号复现、基率、反例、叙述漂移）给出 verify：已验证 / 部分验证 / 无法验证 / 被推翻；需要市场历史数据才能检验的写“无法验证”。其他类别写“不适用”。\n'+
     '6. 门禁（布尔）：observable 可观测；executable 可执行（THEN 至少有方向、仓位、退出条件）；no_future 不引用决策时刻之后才知道的信息；no_conflict 与其他规则不矛盾（只有 IF 基本相同而 THEN 方向相反时才为 false，并在 note 写明与哪条冲突；开仓规则和风控 / 回避规则之间是优先级关系，不算矛盾，no_conflict 为 true，在 note 写“受 Rx 约束”）。\n7. asset 写适用资产（如 BTC 永续、ETH 现货、山寨币、美股 AI 板块、通用）。\n\n'+
     (notes?'8. 末尾“与实盘不符的言论”只用于写备注，不能作为 evidence：规则引用到对应的实盘条目时，在 note 里写“自述：…；实盘：…”，把两边的数字都写出来。\n':'')+'\n'+
-    '只回复 JSON：{"rules":[{"sub":"A2","if":"…","then":"…","kind":"开仓|平仓|仓位|风控|回避","asset":"…","evidence":["id"],"hypothesis":"","verify":"不适用","gates":{"observable":true,"executable":true,"no_future":true,"no_conflict":true},"weakness":false,"note":"不超过80字"}]}\n\n--- 条目 ---\n'+lines+(notes?'\n\n--- 与实盘不符的言论（只写进备注）---\n'+notes:'');
+    (typeof posLine==='function'&&posLine()?'9. 条目里以“仓位与杠杆（链上实测）”开头的是系统从链上数据复算的仓位事实（T2 证据）。必须据此归纳出 kind=仓位 的规则，sub=A2：IF 写何时加仓 / 加到什么程度停止，THEN 的仓位写清每次加仓约占净值多少、一轮最多几批、账户杠杆常态区间、交易所杠杆设置。自述仓位和实测不一致时写进 note（自述：…；实测：…）。净值缩水导致的被动高杠杆只作为弱点，改写成风控护栏（weakness=true），不要当成他的主动仓位习惯。\n':'')+'只回复 JSON：{"rules":[{"sub":"A2","if":"…","then":"…","kind":"开仓|平仓|仓位|风控|回避","asset":"…","evidence":["id"],"hypothesis":"","verify":"不适用","gates":{"observable":true,"executable":true,"no_future":true,"no_conflict":true},"weakness":false,"note":"不超过80字"}]}\n\n--- 条目 ---\n'+lines+(notes?'\n\n--- 与实盘不符的言论（只写进备注）---\n'+notes:'');
   try{
     const r=await ask(prompt,{modelTier:'complex', onText:({text})=>{ S.live=text; const el=$('#live'); if(el) el.textContent='已生成 '+(text.match(/"if"/g)||[]).length+' 条…'; }});
     const ids=new Set(ev.map(i=>i.id));
@@ -720,14 +723,15 @@ function completeness(){
 function reportMd(c){ return '\n\n---\n\n## 附：完整度报告（系统计算）\n\n完整度 '+c.pct+'%\n\n| 类别 | 状态 | 资料 | 信息 | 采纳 | 观察区 |\n|---|---|---|---|---|---|\n'+c.rows.map(r=>'| '+r.s.id+' '+r.s.name+' | '+r.st+' | '+r.nf+' | '+r.ni+' | '+r.a+' | '+r.w+' |').join('\n')+'\n\n建议补充：\n'+c.tips.map(t=>'- '+t).join('\n')+'\n'; }
 async function buildSkill(){
   const c=completeness(); const inR=c.ev.filter(r=>r.tier==='in'); if(!inR.length){ note('还没有采纳的规则，生成不了 Skill。可以在第 5 步手动采纳，或补充资料。','err'); return; }
+  if(typeof posStats==='function'){ try{ await posStats(); }catch(_){} }
   S.busy='生成 Skill 中'; S.stop=false; S.ctl=new AbortController(); S.live=''; S.view='skill'; render();
   const offD=new Set(S.p.dimsOff||[]);
   const persona=liveItems().filter(i=>((i.kind==='画像'&&!offD.has('persona'))||((i.kind==='评价'||i.sub[0]==='E')&&!offD.has('others'))) && (i.status==='confirmed'||i.status==='edited'||scoreOf(i).v>=50)).slice(0,60).map(i=>'- ['+i.sub+'] '+i.text).join('\n')||'（无）';
   const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+(r.perf?'，实际表现 '+(r.perf.adj>0?'+':'')+r.perf.adj+(r.perf.bt?'（回测 '+r.perf.bt.n+' 轮，累计 '+Math.round(r.perf.bt.ret*1000)/10+'%）':'')+(r.perf.ai&&r.perf.ai.note?'（K 线复盘：'+r.perf.ai.note+'）':''):'')+'）').join('\n');
   const watch=c.ev.filter(r=>r.tier==='watch').map(r=>'- '+r.id+' IF '+r.if+' THEN '+r.then+'（'+r.why+'）').join('\n')||'（无）';
   const cutoff=S.p.files.map(f=>f.ident&&f.ident.end||'').filter(Boolean).sort().pop()||today();
-  const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V1，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
-    '输出结构：\n---\nname: 小写英文和连字符的短名，以 -v1 结尾\ndescription: 一句话说明什么情况下使用这个 Skill\n---\n# '+S.p.name+' 交易 Skill V1\n## 适用范围（资产、周期）\n## 决策框架（按 开仓 / 仓位 / 平仓 分小节，每条写成 IF … THEN …，保留规则编号，标注证据条数和是否“未验证”）\n## 风控与回避规则（弱点改写的护栏放这里，说明来自哪类资料）\n## 交易员画像（性格、风险偏好、盲点）\n## 使用方式（Agent 收到什么输入、按什么顺序检查规则、输出什么格式的决策；检查顺序第一步固定写“先检查风控文档（全局、再单品种），任何一条触发都优先于本 Skill 的规则”）\n## 局限（资料截止时间、未覆盖的类别、观察区规则、未回测）\n只输出 Markdown 正文，不要代码围栏。'+scopePrompt();
+  const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V1，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(typeof posLine==='function'?posLine():'')+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
+    '输出结构：\n---\nname: 小写英文和连字符的短名，以 -v1 结尾\ndescription: 一句话说明什么情况下使用这个 Skill\n---\n# '+S.p.name+' 交易 Skill V1\n## 适用范围（资产、周期）\n## 决策框架（按 开仓 / 仓位 / 平仓 分小节，每条写成 IF … THEN …，保留规则编号，标注证据条数和是否“未验证”）\n## 仓位与杠杆（链上实测）（用上面“仓位与杠杆（链上实测）”的数字逐条列出：交易所杠杆设置、账户实际杠杆常态与上限、每次加仓占净值比例、一轮最多几批；注明这是他实际怎么做的，不是建议；没有这组数据就写“无链上仓位数据”）\n## 风控与回避规则（弱点改写的护栏放这里，说明来自哪类资料）\n## 交易员画像（性格、风险偏好、盲点）\n## 使用方式（Agent 收到什么输入、按什么顺序检查规则、输出什么格式的决策；检查顺序第一步固定写“先检查风控文档（全局、再单品种），任何一条触发都优先于本 Skill 的规则”）\n## 局限（资料截止时间、未覆盖的类别、观察区规则、未回测）\n只输出 Markdown 正文，不要代码围栏。'+scopePrompt();
   try{
     const r=await ask(prompt,{modelTier:'complex', json:false, onText:({text})=>{ S.live=text; const el=$('#live'); if(el) el.textContent=text; }});
     const sp=scopeParse(r.text); const v=(S.p.ver||0)+1; const doc={v, scope:sp.scope, md:sp.md.replace(/^```(?:markdown|md)?\n?|```\s*$/g,'').trim(), report:reportMd(c), at:Date.now(), cutoff, nRules:inR.length, nWatch:c.ev.filter(x=>x.tier==='watch').length, pct:c.pct, reviewSkipped:!!S.p.reviewSkipped, truncated:!!r.truncated};
@@ -813,6 +817,7 @@ function itemCard(i){
     '<div class="acts"><button class="sm" data-act="ok" data-id="'+esc(i.id)+'">确认</button><button class="sm" data-act="edit" data-id="'+esc(i.id)+'">修改</button><button class="sm" data-act="del" data-id="'+esc(i.id)+'">删除</button><button class="sm ghost" data-act="quote" data-id="'+esc(i.id)+'">'+(S.openQuote.has(i.id)?'收起原文':'原文')+'</button></div></div>';
 }
 function vReview(){
+  if(!S.busy&&typeof posInject==='function'&&LAB.posTried!==S.pid+'|'+(S.p.files||[]).length){ LAB.posTried=S.pid+'|'+(S.p.files||[]).length; posInject().then(n=>{ if(n) render(); }).catch(()=>{}); }
   const its=liveItems(); const cnt={hi:0,mid:0,lo:0}; its.forEach(i=>cnt[tierOf(scoreOf(i).v)]++);
   const disputed=its.filter(i=>i.status==='disputed').length, pend=its.filter(i=>i.status==='pending').length;
   const flt=S.filter; const shown=its.filter(i=>flt==='all'||(flt==='disputed'?i.status==='disputed':flt==='pending'?i.status==='pending':tierOf(scoreOf(i).v)===flt));

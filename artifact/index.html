@@ -774,6 +774,8 @@ async function extractAll(){
         done++; S.prog={done,total}; logLine(f.name+' 第 '+(k+1)+'/'+n+' 段：'+items.length+' 条'); render();
       }catch(e){ if(e&&e.code){ note(sampleErr(e),'err'); if(e.code!=='invalid_json'&&e.code!=='refused'&&e.code!=='empty_completion'&&e.code!=='prompt_too_large') S.stop=true; } else note('提取失败：'+(e.message||e),'err'); logLine(f.name+' 第 '+(k+1)+' 段失败'); }
     });
+    /* 仓位与杠杆：从链上数据复算，写成条目，和其他条目一起进入校对与门禁 */
+    if(!S.stop && typeof posInject==='function'){ try{ const n=await posInject(); if(n) logLine('仓位与杠杆（链上实测）：'+n+' 条'); }catch(_){} }
     if(!S.stop && liveItems().length>1){ S.busy='交叉核对中'; render(); await crossCheck(); }
   }finally{ S.busy=null; S.ctl=null; S.prog=null; render(); }
 }
@@ -819,6 +821,7 @@ function eligible(){
 /* ---------- 步骤 5：If-Then ---------- */
 async function buildRules(){
   const ev=eligible(); if(!ev.length){ note('没有可用于生成规则的信息条目。先确认一些条目，或补充资料。','err'); return; }
+  if(typeof posStats==='function'){ try{ await posStats(); }catch(_){} }
   S.busy='生成 If-Then 中'; S.stop=false; S.ctl=new AbortController(); S.view='rules'; S.live=''; render();
   const lines=ev.map(i=>[i.id,evTier(i)+' '+EVTNAME(evTier(i)),i.kind,i.event_time||'-',i.asset||'-',i.dir||'-',scoreOf(i).v,i.unverified?'未验证':'已确认',i.text.slice(0, ev.length>300?70:140)].join(' | ')).join('\n');
   const evIds=new Set(ev.map(i=>i.id));
@@ -828,7 +831,7 @@ async function buildRules(){
     '5. 检验框架：B 类复盘、以及 C 类里引用具体案例的结论，先写成可证伪的 hypothesis，再在现有条目范围内按六项检验（事前证据、交易记录对照、信号复现、基率、反例、叙述漂移）给出 verify：已验证 / 部分验证 / 无法验证 / 被推翻；需要市场历史数据才能检验的写“无法验证”。其他类别写“不适用”。\n'+
     '6. 门禁（布尔）：observable 可观测；executable 可执行（THEN 至少有方向、仓位、退出条件）；no_future 不引用决策时刻之后才知道的信息；no_conflict 与其他规则不矛盾（只有 IF 基本相同而 THEN 方向相反时才为 false，并在 note 写明与哪条冲突；开仓规则和风控 / 回避规则之间是优先级关系，不算矛盾，no_conflict 为 true，在 note 写“受 Rx 约束”）。\n7. asset 写适用资产（如 BTC 永续、ETH 现货、山寨币、美股 AI 板块、通用）。\n\n'+
     (notes?'8. 末尾“与实盘不符的言论”只用于写备注，不能作为 evidence：规则引用到对应的实盘条目时，在 note 里写“自述：…；实盘：…”，把两边的数字都写出来。\n':'')+'\n'+
-    '只回复 JSON：{"rules":[{"sub":"A2","if":"…","then":"…","kind":"开仓|平仓|仓位|风控|回避","asset":"…","evidence":["id"],"hypothesis":"","verify":"不适用","gates":{"observable":true,"executable":true,"no_future":true,"no_conflict":true},"weakness":false,"note":"不超过80字"}]}\n\n--- 条目 ---\n'+lines+(notes?'\n\n--- 与实盘不符的言论（只写进备注）---\n'+notes:'');
+    (typeof posLine==='function'&&posLine()?'9. 条目里以“仓位与杠杆（链上实测）”开头的是系统从链上数据复算的仓位事实（T2 证据）。必须据此归纳出 kind=仓位 的规则，sub=A2：IF 写何时加仓 / 加到什么程度停止，THEN 的仓位写清每次加仓约占净值多少、一轮最多几批、账户杠杆常态区间、交易所杠杆设置。自述仓位和实测不一致时写进 note（自述：…；实测：…）。净值缩水导致的被动高杠杆只作为弱点，改写成风控护栏（weakness=true），不要当成他的主动仓位习惯。\n':'')+'只回复 JSON：{"rules":[{"sub":"A2","if":"…","then":"…","kind":"开仓|平仓|仓位|风控|回避","asset":"…","evidence":["id"],"hypothesis":"","verify":"不适用","gates":{"observable":true,"executable":true,"no_future":true,"no_conflict":true},"weakness":false,"note":"不超过80字"}]}\n\n--- 条目 ---\n'+lines+(notes?'\n\n--- 与实盘不符的言论（只写进备注）---\n'+notes:'');
   try{
     const r=await ask(prompt,{modelTier:'complex', onText:({text})=>{ S.live=text; const el=$('#live'); if(el) el.textContent='已生成 '+(text.match(/"if"/g)||[]).length+' 条…'; }});
     const ids=new Set(ev.map(i=>i.id));
@@ -894,14 +897,15 @@ function completeness(){
 function reportMd(c){ return '\n\n---\n\n## 附：完整度报告（系统计算）\n\n完整度 '+c.pct+'%\n\n| 类别 | 状态 | 资料 | 信息 | 采纳 | 观察区 |\n|---|---|---|---|---|---|\n'+c.rows.map(r=>'| '+r.s.id+' '+r.s.name+' | '+r.st+' | '+r.nf+' | '+r.ni+' | '+r.a+' | '+r.w+' |').join('\n')+'\n\n建议补充：\n'+c.tips.map(t=>'- '+t).join('\n')+'\n'; }
 async function buildSkill(){
   const c=completeness(); const inR=c.ev.filter(r=>r.tier==='in'); if(!inR.length){ note('还没有采纳的规则，生成不了 Skill。可以在第 5 步手动采纳，或补充资料。','err'); return; }
+  if(typeof posStats==='function'){ try{ await posStats(); }catch(_){} }
   S.busy='生成 Skill 中'; S.stop=false; S.ctl=new AbortController(); S.live=''; S.view='skill'; render();
   const offD=new Set(S.p.dimsOff||[]);
   const persona=liveItems().filter(i=>((i.kind==='画像'&&!offD.has('persona'))||((i.kind==='评价'||i.sub[0]==='E')&&!offD.has('others'))) && (i.status==='confirmed'||i.status==='edited'||scoreOf(i).v>=50)).slice(0,60).map(i=>'- ['+i.sub+'] '+i.text).join('\n')||'（无）';
   const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+(r.perf?'，实际表现 '+(r.perf.adj>0?'+':'')+r.perf.adj+(r.perf.bt?'（回测 '+r.perf.bt.n+' 轮，累计 '+Math.round(r.perf.bt.ret*1000)/10+'%）':'')+(r.perf.ai&&r.perf.ai.note?'（K 线复盘：'+r.perf.ai.note+'）':''):'')+'）').join('\n');
   const watch=c.ev.filter(r=>r.tier==='watch').map(r=>'- '+r.id+' IF '+r.if+' THEN '+r.then+'（'+r.why+'）').join('\n')||'（无）';
   const cutoff=S.p.files.map(f=>f.ident&&f.ident.end||'').filter(Boolean).sort().pop()||today();
-  const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V1，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
-    '输出结构：\n---\nname: 小写英文和连字符的短名，以 -v1 结尾\ndescription: 一句话说明什么情况下使用这个 Skill\n---\n# '+S.p.name+' 交易 Skill V1\n## 适用范围（资产、周期）\n## 决策框架（按 开仓 / 仓位 / 平仓 分小节，每条写成 IF … THEN …，保留规则编号，标注证据条数和是否“未验证”）\n## 风控与回避规则（弱点改写的护栏放这里，说明来自哪类资料）\n## 交易员画像（性格、风险偏好、盲点）\n## 使用方式（Agent 收到什么输入、按什么顺序检查规则、输出什么格式的决策；检查顺序第一步固定写“先检查风控文档（全局、再单品种），任何一条触发都优先于本 Skill 的规则”）\n## 局限（资料截止时间、未覆盖的类别、观察区规则、未回测）\n只输出 Markdown 正文，不要代码围栏。'+scopePrompt();
+  const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V1，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(typeof posLine==='function'?posLine():'')+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
+    '输出结构：\n---\nname: 小写英文和连字符的短名，以 -v1 结尾\ndescription: 一句话说明什么情况下使用这个 Skill\n---\n# '+S.p.name+' 交易 Skill V1\n## 适用范围（资产、周期）\n## 决策框架（按 开仓 / 仓位 / 平仓 分小节，每条写成 IF … THEN …，保留规则编号，标注证据条数和是否“未验证”）\n## 仓位与杠杆（链上实测）（用上面“仓位与杠杆（链上实测）”的数字逐条列出：交易所杠杆设置、账户实际杠杆常态与上限、每次加仓占净值比例、一轮最多几批；注明这是他实际怎么做的，不是建议；没有这组数据就写“无链上仓位数据”）\n## 风控与回避规则（弱点改写的护栏放这里，说明来自哪类资料）\n## 交易员画像（性格、风险偏好、盲点）\n## 使用方式（Agent 收到什么输入、按什么顺序检查规则、输出什么格式的决策；检查顺序第一步固定写“先检查风控文档（全局、再单品种），任何一条触发都优先于本 Skill 的规则”）\n## 局限（资料截止时间、未覆盖的类别、观察区规则、未回测）\n只输出 Markdown 正文，不要代码围栏。'+scopePrompt();
   try{
     const r=await ask(prompt,{modelTier:'complex', json:false, onText:({text})=>{ S.live=text; const el=$('#live'); if(el) el.textContent=text; }});
     const sp=scopeParse(r.text); const v=(S.p.ver||0)+1; const doc={v, scope:sp.scope, md:sp.md.replace(/^```(?:markdown|md)?\n?|```\s*$/g,'').trim(), report:reportMd(c), at:Date.now(), cutoff, nRules:inR.length, nWatch:c.ev.filter(x=>x.tier==='watch').length, pct:c.pct, reviewSkipped:!!S.p.reviewSkipped, truncated:!!r.truncated};
@@ -987,6 +991,7 @@ function itemCard(i){
     '<div class="acts"><button class="sm" data-act="ok" data-id="'+esc(i.id)+'">确认</button><button class="sm" data-act="edit" data-id="'+esc(i.id)+'">修改</button><button class="sm" data-act="del" data-id="'+esc(i.id)+'">删除</button><button class="sm ghost" data-act="quote" data-id="'+esc(i.id)+'">'+(S.openQuote.has(i.id)?'收起原文':'原文')+'</button></div></div>';
 }
 function vReview(){
+  if(!S.busy&&typeof posInject==='function'&&LAB.posTried!==S.pid+'|'+(S.p.files||[]).length){ LAB.posTried=S.pid+'|'+(S.p.files||[]).length; posInject().then(n=>{ if(n) render(); }).catch(()=>{}); }
   const its=liveItems(); const cnt={hi:0,mid:0,lo:0}; its.forEach(i=>cnt[tierOf(scoreOf(i).v)]++);
   const disputed=its.filter(i=>i.status==='disputed').length, pend=its.filter(i=>i.status==='pending').length;
   const flt=S.filter; const shown=its.filter(i=>flt==='all'||(flt==='disputed'?i.status==='disputed':flt==='pending'?i.status==='pending':tierOf(scoreOf(i).v)===flt));
@@ -1116,11 +1121,12 @@ function btPrompt(){
   '可用指标 feature：\n'+Object.entries(BT_FEATS).filter(([k])=>{ const off=(S.p.dimsOff||[]); return k.startsWith('funding')?!off.includes('deriv'):!off.includes('price'); }).map(([k,v])=>'- '+k+'：'+v).join('\n')+(dimsPrompt()?'\n'+dimsPrompt():'')+'\n比较符 op：< <= > >= between（between 的 value 是 [下限, 上限]）。\n\n'+
   '输出 JSON 结构：\n{"strategy":{"asset":"BTC","timeframe":"1d",\n "long":{"enabled":true,"entry":{"all":[{"feature":"ret_7","op":"<","value":-0.1}]},"tranches":3,"tranche_gap_bars":2,"size_per_tranche":0.5},\n "short":{"enabled":false,"entry":{"all":[]},"tranches":1,"tranche_gap_bars":1,"size_per_tranche":0.5},\n "exit":{"take_profit":0.12,"stop_loss":0.08,"max_hold_bars":20,"exit_when":{"any":[{"label":"R4","feature":"rsi_14","op":">","value":70}]},"scale_out":{"steps":1,"gap_bars":1}},\n "risk":{"max_leverage":3,"deleverage":{"loss_from_avg":0.05,"leverage_above":null,"reduce_to":0.5,"cooldown_bars":3},"cooldown_after_stop_bars":3}},\n "mapped":[{"rule":"R1","how":"翻成了哪个条件，一句话"}],\n "untranslatable":[{"rule":"R4","why":"为什么现有指标表达不了，例如需要新闻、订单簿、宏观日历"}],\n "notes":"关键假设，一两句"}\n\n'+
   '要求：entry 和 exit_when 的每个顶层条件组都要加 "label" 字段，写对应的规则编号（如 {"label":"R2","all":[...]}），回测结果会据此显示开仓 / 平仓原因；entry 用 all 表示同时满足、any 表示任一满足，条件里可以嵌套 {"all":[...]} 或 {"any":[...]} 组合；size_per_tranche 是每批仓位占权益的比例（名义价值），max_leverage 是总名义价值 / 权益的上限；参数尽量取自交易员资料里的数字，资料没给的取保守值并写进 notes；回避 / 风控类规则翻成 exit、risk 或开仓条件里的排除条件；规则写的是分批减仓、阶梯式减仓、连续几天卖出时，用 exit.scale_out：steps 是分几批卖完，gap_bars 是每批间隔几根 K 线，离场条件触发后按批卖出，不要简化成一次性全平；只有规则明确要求一次清仓的条件组才加 "full":true；规则只要求一次性平仓时 steps 填 1；每条规则要么出现在 mapped，要么出现在 untranslatable。\n\n'+
-  '交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
+  (typeof posLine==='function'&&posLine()?posLine()+'仓位参数必须用上面的链上实测值：size_per_tranche 取“单日加多金额占净值”的中位数，tranches 取“多头交易段每段加仓天数”的中位数（一个持仓从开仓到归零最多加几次），tranche_gap_bars 取 1；如果 size_per_tranche × tranches 明显低于账户实际杠杆的 90% 分位，在 notes 里说明，max_leverage 取交易所杠杆设置；deleverage.leverage_above 只在有降杠杆规则时才设。不要另设保守假设，并在 notes 写明取值来源。\n\n':'')+'交易规则：\n'+rules+'\n\n'+(cur?'Skill 全文（参考）：\n'+cur.md.slice(0,30000):'');
 }
 async function btConvert(){
   if(S.busy) return; S.busy='把 Skill 翻译成回测策略'; S.ctl=new AbortController(); S.stop=false; render();
   try{
+    if(typeof posStats==='function'){ try{ await posStats(); }catch(_){} }
     const r=await ask(btPrompt(),{modelTier:'complex'});
     if(!r||!r.strategy) throw {code:'invalid_json'};
     const st=r.strategy; st.asset=String(st.asset||S.bt.cfg.asset||'BTC').toUpperCase(); let levNote=''; if(typeof credPrep==='function'){ try{ const L=((await credPrep()).levSet||{})[st.asset]; if(L){ st.risk=Object.assign({}, st.risk, {max_leverage:L.lev}); levNote='max_leverage 固定取交易员在交易所的杠杆设置（'+L.lev+'x '+L.mode+'，链上仓位数据）。'; } }catch(_){} }
@@ -1751,6 +1757,51 @@ function scopePanel(sk){ const s=scopeCur(sk); const ok=s&&s.confirmed;
 document.addEventListener('submit', async ev=>{ if(ev.target.id!=='scopeform') return; ev.preventDefault(); ev.stopImmediatePropagation(); const fd=new FormData(ev.target), sk=curSkill(); if(!sk) return;
   const s={v:sk.v, confirmed:true, at:Date.now(), note:(scopeCur(sk)||{}).note||''}; SCOPE_F.forEach(([k])=>{ s[k]=k==='timeframe'?String(fd.get(k)||'').trim():scopeArr(fd.get(k)); }); S.p.scope=s; await saveMeta(); note('适用范围已确认，复制或下载的 Skill 会带上这一节。','ok'); render(); }, true);
 document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act]'); if(!b) return; if(b.dataset.act==='scopeask') scopeAsk(); if(b.dataset.act==='scopereset'){ S.p.scope=null; saveMeta(); render(); } });
+
+/* ---------- 仓位与杠杆（链上实测）：从 A1 / A2 数据复算，作为提取条目进入“提取与校对 → If-Then 门禁 → Skill → 回测” ---------- */
+const posNum=x=>{ const s=String(x||'').replace(/[,\s]/g,''); const m=s.match(/^(-?[\d.]+)万/); return m?+m[1]*1e4:(Number.isFinite(+s)&&s!==''?+s:NaN); };
+const posQ=(a,p)=>{ if(!a.length) return null; const b=[...a].sort((x,y)=>x-y); return b[Math.min(b.length-1, Math.floor(p*b.length))]; };
+const r2=x=>Math.round(x*100)/100, pc=x=>Math.round(x*1000)/10+'%';
+async function posStats(){ const key=S.pid+'|'+(S.p.files||[]).map(f=>f.id).join(','); if(LAB.pos&&LAB.pos.key===key) return LAB.pos;
+  const D=await credPrep(); const out={key, fid:null, coins:D.levSet||{}, acct:null, add:null, seg:null};
+  const okd=d=>/^\d{4}-\d{2}-\d{2}/.test(d);
+  for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A2')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } out.fid=out.fid||f.id;
+    const eq=[], pos={}, adds=[], ser={}, runs=[]; let sec='';
+    for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ sec=/^## 账户净值/.test(ln)?'eq':/^## 每日持仓变化/.test(ln)?'pos':/^## 逐日加仓/.test(ln)?'add':''; continue; } const c=ln.split(' | ').map(x=>x.trim()); if(!okd(c[0])) continue;
+      if(sec==='eq'&&c.length>=2){ const v=posNum(c[1]); if(v>0) eq.push([c[0].slice(0,10), v]); }
+      if(sec==='pos'&&c.length>=6){ const q=posNum(c[3]), px=posNum(c[5]); if(Number.isFinite(q)&&px>0){ pos[c[0]]=(pos[c[0]]||0)+Math.abs(q*px); (ser[c[1]]=ser[c[1]]||[]).push({d:c[0], q, px}); } } }
+    /* 加仓：日终持仓（绝对值）比上一个记录日增加，增加的名义 = 增量 × 当日收盘；“一轮”= 从开始加仓到持仓回落，与资料评分的仓位笔数口径一致 */
+    Object.values(ser).forEach(a=>{ let prev=0, run=0, st=null; a.forEach(x=>{ const da=Math.abs(x.q)-Math.abs(prev); if(prev&&x.q&&Math.sign(x.q)!==Math.sign(prev)){ if(run) runs.push(run); run=0; st=null; }
+      if(da>1e-9&&x.q>0){ adds.push([x.d, da*x.px]); run++; st='up'; } else if(da<-1e-9){ if(st==='up'&&run) runs.push(run); run=0; st='down'; } prev=x.q; }); if(run) runs.push(run); });
+    eq.sort((a,b)=>a[0]<b[0]?-1:1); const eqAt=d=>{ let v=null; for(const [x,e] of eq){ if(x<=d) v=e; else break; } return v; };
+    const lev=[]; Object.keys(pos).sort().forEach(d=>{ const e=eqAt(d); if(e>1000&&pos[d]>0) lev.push({d, l:pos[d]/e, e}); });
+    if(lev.length>=5){ const L=lev.map(x=>x.l), peak=Math.max(...eq.map(x=>x[1])); const mx=lev.reduce((a,b)=>b.l>a.l?b:a);
+      const half=Math.floor(lev.length/2), avg=a=>a.reduce((s,x)=>s+x.l,0)/a.length;
+      /* 净值比峰值低 20% 以上、杠杆又超过 90% 分位的日子，记为“净值缩水导致的被动高杠杆” */
+      const p90=posQ(L,.9), passive=lev.filter(x=>x.l>p90&&x.e<peak*0.8);
+      out.acct={n:lev.length, med:r2(posQ(L,.5)), p75:r2(posQ(L,.75)), p90:r2(p90), max:r2(mx.l), maxDay:mx.d, early:r2(avg(lev.slice(0,half))), late:r2(avg(lev.slice(half))), from:lev[0].d, to:lev[lev.length-1].d, passive:passive.length, passiveFrom:passive.length?passive[0].d:null}; }
+    const ap=adds.map(([d,v])=>{ const e=eqAt(d); return e>1000?v/e:null; }).filter(x=>x!=null);
+    out.addDays=[...new Set(adds.map(x=>x[0]))];
+    if(ap.length>=3) out.add={n:ap.length, med:posQ(ap,.5), p25:posQ(ap,.25), p75:posQ(ap,.75), usdMed:Math.round(posQ(adds.map(x=>x[1]),.5)), rounds:runs.length, runMed:posQ(runs,.5), runMax:runs.length?Math.max(...runs):null}; }
+  /* 每段加仓次数、最大名义：来自 A1 交易段 */
+  const segs=[]; for(const f of (S.p.files||[]).filter(f=>f.api&&effSub(f)==='A1')){ let t=''; try{ t=await rawText(f); }catch(_){ continue; } let on=false; out.fid=out.fid||f.id;
+    for(const ln of t.split(/\r?\n/)){ if(/^## /.test(ln)){ on=/^## 交易段（/.test(ln); continue; } const c=ln.split(' | ').map(x=>x.trim()); if(on&&okd(c[0])&&c.length>=8){ const n=posNum(c[5]), nt=posNum(String(c[7]).replace(/USD/,'')); if(Number.isFinite(n)) segs.push({coin:c[2], side:/空/.test(c[3])?'short':'long', adds:n, notional:nt, open:c[0].slice(0,10), close:okd(c[1])?c[1].slice(0,10):'9999'}); } } }
+  const lg=segs.filter(s=>s.side==='long'); const AD=out.addDays||[]; lg.forEach(g=>{ g.days=AD.filter(d=>d>=g.open&&d<=g.close).length; }); if(lg.length) out.seg={medDays:posQ(lg.map(g=>g.days),.5), maxDays:Math.max(...lg.map(g=>g.days)), n:lg.length, medAdds:posQ(lg.map(s=>s.adds),.5), maxAdds:Math.max(...lg.map(s=>s.adds)), medNotional:Math.round(posQ(lg.map(s=>s.notional).filter(Number.isFinite),.5)||0), shorts:segs.length-lg.length};
+  LAB.pos=out; return out; }
+function posFacts(P){ if(!P) return []; const F=[];
+  Object.entries(P.coins||{}).forEach(([c,v])=>F.push({k:'lev', asset:c, text:'仓位与杠杆（链上实测）：'+c+' 交易所杠杆设置 '+v.lev+'x '+v.mode+'（导出时的设置，只是上限；回测杠杆上限以此为准）'}));
+  if(P.acct){ const a=P.acct; F.push({k:'acct', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：账户实际杠杆（总名义 ÷ 净值，'+a.n+' 天）中位 '+a.med+' 倍、75% 分位 '+a.p75+' 倍、90% 分位 '+a.p90+' 倍、最高 '+a.max+' 倍（'+a.maxDay+'）；前半段平均 '+a.early+' 倍，后半段 '+a.late+' 倍'});
+    if(a.passive) F.push({k:'passive', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：自 '+a.passiveFrom+' 起有 '+a.passive+' 天杠杆高于 90% 分位且净值比峰值低 20% 以上，属净值缩水导致的被动高杠杆，不是主动加杠杆'}); }
+  if(P.add){ const d=P.add; F.push({k:'add', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：单日加多金额占当时净值中位 '+pc(d.med)+'（25%–75% 分位 '+pc(d.p25)+'–'+pc(d.p75)+'，'+d.n+' 天），中位金额约 '+fmtN(d.usdMed)+' USD'+(d.rounds?'；多头按“加仓到减仓”算共 '+d.rounds+' 轮，每轮加仓天数中位 '+d.runMed+' 天、最多 '+d.runMax+' 天':'')}); }
+  if(P.seg){ const s=P.seg; F.push({k:'seg', asset:Object.keys(P.coins||{})[0]||'通用', text:'仓位与杠杆（链上实测）：多头交易段（开仓到归零）'+s.n+' 段，每段加仓天数中位 '+s.medDays+' 天、最多 '+s.maxDays+' 天，每段成交加仓 '+s.medAdds+' 笔（中位）、最多 '+s.maxAdds+' 笔，每段最大名义中位约 '+fmtN(s.medNotional)+' USD'+(s.shorts?'；另有空头段 '+s.shorts+' 段':'')}); }
+  return F; }
+const posLine=()=>{ const F=posFacts(LAB.pos); return F.length?'\n仓位与杠杆（链上实测，系统从交易数据复算，优先级高于言论和假设）：\n'+F.map(x=>'- '+x.text.replace(/^仓位与杠杆（链上实测）：/,'')).join('\n')+'\n':''; };
+/* 写成提取条目（每次重算覆盖），分数按“公开接口导出、可复算”给高分 */
+async function posInject(){ const P=await posStats(); if(!P.fid) return 0; const cid=P.fid+'_pos'; const old=S.chunks.get(cid);
+  const items=posFacts(P).map((x,i)=>{ const prev=old&&old.items.find(o=>o.posKey===x.k+'|'+x.asset); return Object.assign({id:cid+'_'+i, fid:P.fid, kind:'规则', sub:'A2', text:x.text, quote:'', speaker:'', event_time:(P.acct&&P.acct.to)||'', timing:'事中', asset:x.asset, dir:'多', price:null,
+    scores:{source:95, extraction:95, cross:80, time:90}, causal:false, why:'系统从链上数据复算', status:'pending', flags:[], posKey:x.k+'|'+x.asset, calc:true}, prev?{status:prev.status==='deleted'?'deleted':prev.status, note:prev.note}:{}); });
+  if(!items.length) return 0; if(old&&JSON.stringify(old.items.map(i=>i.text))===JSON.stringify(items.map(i=>i.text))) return items.length;
+  S.chunks.set(cid,{fid:P.fid, k:'pos', items}); await saveChunk(cid); return items.length; }
 
 function vLater(){ return vBacktest(); }
 function vLaterStatic(){
