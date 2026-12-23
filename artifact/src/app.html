@@ -752,7 +752,7 @@ function renderHeader(){
   const opts=S.projects.map(p=>'<option value="'+esc(p.id)+'"'+(p.id===S.pid?' selected':'')+'>'+esc(p.name)+'</option>').join('');
   $('#proj').innerHTML = S.ready ? ((S.projects.length?'<label class="small mute" for="psel">项目</label><select id="psel"><option value="">选择项目…</option>'+opts+'</select>':'')+'<button data-act="home">新建 / 管理</button>'+(S.pid?'<button data-act="usermode" title="用户视图下不展示 IF-THEN、规则、Skill 原文和策略条件">'+(userMode()?'用户视图 · 规则已隐藏':'内部视图 · 显示规则')+'</button>':'')) : '';
   const st=S.pid?(S.p&&S.p.step)||0:-1;
-  $('#steps').innerHTML = S.pid ? STEPS.map((s,i)=>{ const reach=i<=st || i===5; const cls=S.view===s.key?'on':(i<st?'done':''); return '<button class="step '+cls+(reach?'':' off')+'" data-act="go" data-v="'+s.key+'"'+(reach?'':' disabled')+'><b>'+esc(s.n)+'</b>'+esc(s.label)+'</button>'; }).join('') : '';
+  $('#steps').innerHTML = S.pid ? STEPS.map((s,i)=>{ const reach=i<=st || i===5; const cls=S.view===s.key?'on':(i<st?'done':''); return '<button class="step '+cls+(reach?'':' off')+'" data-act="go" data-v="'+s.key+'"'+(reach?'':' disabled')+'><b>'+esc(s.n)+'</b>'+esc(s.label+(s.key==='skill'&&curSkill()?' V'+curSkill().v:''))+'</button>'; }).join('') : '';
 }
 function busyBox(extra){
   if(!S.busy) return '';
