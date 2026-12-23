@@ -61,6 +61,8 @@ def compute_features(bars: list[dict], funding: dict[int, float]) -> list[dict]:
 
 
 def _cond(c: dict, feats: dict) -> bool:
+    if isinstance(c, dict) and (c.get("all") or c.get("any")) and not c.get("feature"):
+        return check(c, feats)  # 嵌套条件组，与 engine.js 一致
     v = feats.get(c.get("feature"))
     if v is None:
         return False
@@ -96,7 +98,11 @@ def validate(strategy: dict) -> list[str]:
         conds = (blk.get("all") or []) + (blk.get("any") or [])
         if not conds:
             errs.append(f"{side}: 没有开仓条件")
-        for c in conds + ((strategy.get("exit") or {}).get("exit_when") or {}).get("all", []) + ((strategy.get("exit") or {}).get("exit_when") or {}).get("any", []):
+        todo = conds + ((strategy.get("exit") or {}).get("exit_when") or {}).get("all", []) + ((strategy.get("exit") or {}).get("exit_when") or {}).get("any", [])
+        while todo:
+            c = todo.pop()
+            if (c.get("all") or c.get("any")) and not c.get("feature"):
+                todo += (c.get("all") or []) + (c.get("any") or []); continue
             if c.get("feature") not in FEATURES:
                 errs.append(f"未知指标 {c.get('feature')}")
             if c.get("op") not in OPS:
@@ -119,6 +125,9 @@ class Pos:
     funding: float = 0.0
     realized: float = 0.0
     events: list = field(default_factory=list)
+    so_left: int = 0
+    so_next_i: int = -1
+    so_reason: str = ""
 
 
 def run(bars: list[dict], funding: dict[int, float], strategy: dict, cfg: dict) -> dict:
@@ -183,7 +192,7 @@ def run(bars: list[dict], funding: dict[int, float], strategy: dict, cfg: dict) 
         if p.side == 0:
             p.side, p.opened_i, p.entry_t = side, i, bars[i]["t"]
         p.avg = (p.avg * p.qty + px * q) / (p.qty + q)
-        p.qty += q; p.tranches += 1; p.last_add_i = i
+        p.qty += q; p.tranches += 1; p.last_add_i = i; p.so_left = 0
         p.events.append({"t": bars[i]["t"], "act": "开仓" if p.tranches == 1 else f"加仓{p.tranches}", "px": px, "qty": q, "reason": reason})
 
     for n, i in enumerate(idx):
@@ -237,8 +246,20 @@ def run(bars: list[dict], funding: dict[int, float], strategy: dict, cfg: dict) 
             mh = ex.get("max_hold_bars")
             if mh and held >= mh:
                 pending.append(("close", 0, 1.0, "持仓到期")); continue
-            if check(ex.get("exit_when"), f):
-                pending.append(("close", 0, 1.0, "离场条件")); continue
+            # 分批减仓：exit.scale_out={steps,gap_bars}，与 engine.js 一致
+            so = ex.get("scale_out") or {}
+            steps = max(1, round(float(so.get("steps") or 1))); gap = max(1, round(float(so.get("gap_bars") or 1)))
+            ew = ex.get("exit_when")
+            if p.so_left == 0 and check(ew, f):
+                g = next((c for c in ew["any"] if _cond(c, f)), None) if ew.get("any") else ew
+                if steps <= 1 or (g and g.get("full")):
+                    pending.append(("close", 0, 1.0, "离场条件")); continue
+                p.so_left, p.so_next_i, p.so_reason = steps, i, "离场条件"
+            if p.so_left > 0 and i >= p.so_next_i:
+                k = steps - p.so_left + 1
+                pending.append(("close", 0, 1.0 / p.so_left, f"分批减仓 {k}/{steps} · {p.so_reason}"))
+                p.so_left -= 1; p.so_next_i = i + gap
+                continue
             if dl and i >= dl_cool_until:
                 lev = p.qty * b["c"] / eq if eq > 0 else 99
                 loss = (b["c"] / p.avg - 1) * p.side

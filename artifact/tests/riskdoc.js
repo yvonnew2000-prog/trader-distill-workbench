@@ -1,0 +1,32 @@
+/* 风控文档：合成行情，只验证引擎行为，不含任何真实数据 */
+const BT=require('../src/engine.js'); let fail=0; const ok=(c,m)=>{ console.log((c?'ok ':'FAIL ')+m); if(!c) fail++; };
+const D=864e5;
+const mk=f=>{ const bars=[]; let px=100; for(let i=0;i<200;i++){ px=f(i,px); bars.push({t:i*D,o:px,h:px*1.003,l:px*0.997,c:px}); } return bars; };
+/* 反复急跌：每 20 天跌 15% 再慢慢涨回 */
+const saw=mk((i,px)=>{ const k=i%20; return k<5?px*0.965:px*1.012; });
+const st={long:{enabled:true,entry:{all:[{feature:'ret_3',op:'<',value:-0.05}]},tranches:3,tranche_gap_bars:1,size_per_tranche:0.6},short:{enabled:false},exit:{take_profit:0.08,stop_loss:0.3},risk:{max_leverage:3}};
+const cfg=o=>Object.assign({capital:10000,start_ms:60*D,fee:0,slippage:0,use_funding:false},o);
+const base=BT.run(saw,{},st,cfg());
+ok(!base.risk_log.length&&base.halted===null,'不启用风控文档时没有风控事件');
+const lev=BT.run(saw,{},st,cfg({risk_doc:{max_leverage:1}}));
+ok(Math.max(...lev.curve.map(p=>Math.abs(p.pos)))<=1.02,'最大杠杆 1 倍生效: '+Math.max(...lev.curve.map(p=>Math.abs(p.pos))).toFixed(2));
+const tr=BT.run(saw,{},st,cfg({risk_doc:{max_trade:0.2}}));
+const firstOpen=tr.trades[0].events[0]; ok(Math.abs(firstOpen.qty*firstOpen.px/10000-0.2)<0.01,'单笔上限 20%');
+const sl=BT.run(saw,{},st,cfg({risk_doc:{stop_loss:0.02}}));
+ok(sl.trades.some(t=>t.reason==='止损')&&!base.trades.some(t=>t.reason==='止损'),'单品种止损比策略更严时生效');
+const crash=mk((i,px)=>i===120?px*0.85:i>60&&i%7<3?px*0.97:px*1.01);
+const dl=BT.run(crash,{},Object.assign({},st,{exit:{take_profit:0.5}}),cfg({risk_doc:{daily_loss:0.05,pause_bars:3}}));
+ok(dl.risk_log.some(e=>e.kind==='单日亏损'),'单日亏损触发');
+const cl=BT.run(saw,{},st,cfg({risk_doc:{stop_loss:0.02,max_consec_losses:1,pause_bars:10}}));
+ok(cl.risk_log.some(e=>e.kind==='连续亏损'),'连续亏损暂停');
+const down=mk((i,px)=>i>60?px*(i%3?0.965:1.01):px);
+const h=BT.run(down,{},Object.assign({},st,{exit:{}}),cfg({risk_doc:{halt_drawdown:0.2}}));
+ok(h.halted&&!h.trades.some(t=>t.entry_t>h.halted.t),'停机后不再开仓: '+(h.halted&&h.halted.why));
+ok(h.trades.some(t=>/停机/.test(t.reason)),'停机时平仓');
+const gapBars=saw.filter((b,i)=>i!==100&&i!==101);
+const g1=BT.run(gapBars,{},st,cfg({risk_doc:{missing:'halt'}}));
+ok(g1.halted&&/行情缺口/.test(g1.halted.why),'数据缺失 → 停机');
+const g2=BT.run(gapBars,{},st,cfg({risk_doc:{missing:'skip'}}));
+ok(!g2.halted&&g2.risk_log.some(e=>e.kind==='数据缺失'),'数据缺失 → 不开新仓');
+ok(BT.run(saw,{},st,cfg({risk_doc:{max_positions:0}})).trades.length===0,'最大持仓数 0 → 不交易');
+console.log('failures:',fail); process.exit(fail?1:0);
