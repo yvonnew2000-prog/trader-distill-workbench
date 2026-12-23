@@ -376,3 +376,35 @@ async function posInject(){ const P=await posStats(); if(!P.fid) return 0; const
     scores:{source:95, extraction:95, cross:80, time:90}, causal:false, why:'系统从链上数据复算', status:'pending', flags:[], posKey:x.k+'|'+x.asset, calc:true}, prev?{status:prev.status==='deleted'?'deleted':prev.status, note:prev.note}:{}); });
   if(!items.length) return 0; if(old&&JSON.stringify(old.items.map(i=>i.text))===JSON.stringify(items.map(i=>i.text))) return items.length;
   S.chunks.set(cid,{fid:P.fid, k:'pos', items}); await saveChunk(cid); return items.length; }
+
+/* ---------- 项目导出 / 导入：分享给别人用。文件由用户自己下载、自己发送，工作台不上传 ---------- */
+const PROJ_FMT='trader-distill-project/1';
+async function projExport(pid, withAll){ const name0=(S.projects.find(x=>x.id===pid)||{}).name||'trader'; S.busy='正在打包项目'; render();
+  try{ const meta=await store.get(P.meta(pid)); if(!meta) throw new Error('没有找到项目');
+    const [items, skills, misc]=await Promise.all([store.list(P.items(pid)), store.list(P.skills(pid)), store.list(base()+'/'+pid+'/misc')]);
+    /* 链上导出（A1 / A2，公开数据）总是带上，评分、杠杆设置、仓位校准都要用；聊天记录等其他原文只有选“全部带上”才放进文件 */
+    const keep=f=>withAll||(f.api&&/^A/.test(effSub(f)||''));
+    const fk=new Map((meta.files||[]).map(f=>[f.id,keep(f)])), keepI=i=>fk.get(i.fid)===true;
+    const raw=[]; for(const f of meta.files||[]){ if(!keep(f)) continue; for(let i=0;i<(f.parts||0);i++){ const d=await store.get(P.raw(pid,f.id+'_'+i)); if(d) raw.push({id:f.id+'_'+i, data:d}); } }
+    const out={format:PROJ_FMT, exportedAt:new Date().toISOString(), withRaw:withAll?'all':'onchain', meta:Object.assign({}, meta, {envName:''}),
+      /* 不带原文时，条目里的“原文摘录”也去掉（来自聊天记录等），只保留概述 */
+      items:withAll?items:items.map(d=>({id:d.id, data:Object.assign({}, d.data, {items:(d.data.items||[]).map(i=>keepI(i)?i:Object.assign({}, i, {quote:''}))})})), skills, misc:misc.filter(d=>d.id!=='env'), raw};
+    await S.dl.save({filename:'项目-'+String(name0).replace(/[\\/:*?"<>|\s]+/g,'_')+'-'+new Date().toISOString().slice(0,10)+'.json', data:JSON.stringify(out)});
+    note('已导出项目文件'+(withAll?'（含全部原始资料）':'（不含聊天记录等原文，链上数据已带上）')+'。文件只在你自己手里，发给对方后，对方在分享的工作台首页点“导入项目文件”。','ok'); }
+  catch(e){ note('导出没有完成：'+(e.message||e),'err'); } finally{ S.busy=null; render(); } }
+async function projImport(file){ if(!file) return; S.busy='正在导入项目'; render();
+  try{ const j=JSON.parse(decode(await file.arrayBuffer())); if(j.format!==PROJ_FMT||!j.meta) throw new Error('不是工作台导出的项目文件');
+    const pid='p'+Date.now().toString(36)+uid8().slice(0,4), has=new Set((j.raw||[]).map(d=>d.id.replace(/_\d+$/,'')));
+    const meta=Object.assign({}, j.meta, {name:j.meta.name+'（导入）', updatedAt:Date.now(), imported:{at:Date.now(), exportedAt:j.exportedAt, withRaw:j.withRaw}});
+    meta.files=(meta.files||[]).map(f=>has.has(f.id)?f:Object.assign({}, f, {rawMissing:true}));
+    await store.set(P.meta(pid), meta);
+    for(const d of j.items||[]) await store.set(P.items(pid,d.id), d.data);
+    for(const d of j.skills||[]) await store.set(P.skills(pid,d.id), d.data);
+    for(const d of j.misc||[]) if(d.id!=='env') await store.set(P.misc(pid,d.id), d.data);
+    for(const d of j.raw||[]) await store.set(P.raw(pid,d.id), d.data);
+    await listProjects(); note('已导入“'+meta.name+'”。'+(j.withRaw==='all'?'':'聊天记录等原文没有随文件带来，可以查看、回测、重新生成规则和 Skill，但这些资料不能重新提取。'),'ok'); }
+  catch(e){ note('导入失败：'+(e.message||e),'err'); } finally{ S.busy=null; render(); } }
+document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act=projexp]'); if(!b) return; ev.stopImmediatePropagation(); const pid=b.dataset.id;
+  dialog('<h2>导出项目</h2><p class="mute">导出的文件包含条目、规则、Skill、回测、行情、风控和适用范围。链上数据是公开数据，总会带上。聊天记录等原始资料比较敏感，默认不带，条目里摘自这些资料的原文片段也会去掉，只留概述；不带时对方能查看、回测、重新生成，但不能对这些资料重新提取。注意：条目概述、规则和 Skill 本身仍然是根据聊天内容写的。API 密钥等环境设置不会导出。</p><div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px"><button class="sm" data-act="dlgclose2">取消</button><button class="sm" data-act="projexp2" data-id="'+esc(pid)+'" data-all="1">全部带上</button><button class="sm pri" data-act="projexp2" data-id="'+esc(pid)+'" data-all="0">不带聊天记录等原文</button></div>'); }, true);
+document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act=projexp2],[data-act=dlgclose2]'); if(!b) return; ev.stopImmediatePropagation(); closeDlg(); if(b.dataset.act==='projexp2') projExport(b.dataset.id, b.dataset.all==='1'); }, true);
+document.addEventListener('change', ev=>{ if(ev.target&&ev.target.id==='projimp'){ const f=ev.target.files&&ev.target.files[0]; ev.target.value=''; projImport(f); } }, true);
