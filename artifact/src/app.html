@@ -696,9 +696,8 @@ function evalRule(r){
   else if(!strong){ tier='watch'; why='证据不足（折算后 '+fmtW(evW)+' 条，需 ≥2 条：已确认或 75 分以上算 1 条，未验证算 0.5 条，未验证但来自不同资料互相印证时算 1 条；或 1 条 75 分以上的实盘证据）'; }
   else if(r.verify==='部分验证'||r.verify==='无法验证'){ tier='watch'; why='检验结果为“'+r.verify+'”'; }
   else { tier='in'; why=(tBacked?'实盘数据支撑，':'')+'硬门槛全过，证据达标（折算 '+fmtW(evW)+' 条）'+guardNote+prioNote; }
-  /* 回测归因 + K 线复盘写回的表现：合计 ≤ -10 的采纳规则降到观察区，其余在说明里注明 */
-  const pf=(typeof rulePerf==='function')?rulePerf(r.id):null;
-  if(pf&&pf.adj){ if(tier==='in'&&pf.adj<=-10&&!r.weakness){ tier='watch'; why='实际表现差（回测归因 '+(pf.bt?pf.bt.adj:0)+'，K 线复盘 '+(pf.ai?pf.ai.adj:0)+'，合计 '+pf.adj+'），降到观察区'; } else why+='；实际表现 '+(pf.adj>0?'+':'')+pf.adj; }
+  /* Skill 只描述交易员本人：回测归因 / K 线复盘的表现只在回测页展示，不改变规则分层，也不写进 Skill */
+  const pf=null;
   if(r.override){ tier=r.override; why='人工调整'; }
   return {tier, why, ev, allUnv, perf:pf};
 }
@@ -727,7 +726,7 @@ async function buildSkill(){
   S.busy='生成 Skill 中'; S.stop=false; S.ctl=new AbortController(); S.live=''; S.view='skill'; render();
   const offD=new Set(S.p.dimsOff||[]);
   const persona=liveItems().filter(i=>((i.kind==='画像'&&!offD.has('persona'))||((i.kind==='评价'||i.sub[0]==='E')&&!offD.has('others'))) && (i.status==='confirmed'||i.status==='edited'||scoreOf(i).v>=50)).slice(0,60).map(i=>'- ['+i.sub+'] '+i.text).join('\n')||'（无）';
-  const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+(r.perf?'，实际表现 '+(r.perf.adj>0?'+':'')+r.perf.adj+(r.perf.bt?'（回测 '+r.perf.bt.n+' 轮，累计 '+Math.round(r.perf.bt.ret*1000)/10+'%）':'')+(r.perf.ai&&r.perf.ai.note?'（K 线复盘：'+r.perf.ai.note+'）':''):'')+'）').join('\n');
+  const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+'）').join('\n');
   const watch=c.ev.filter(r=>r.tier==='watch').map(r=>'- '+r.id+' IF '+r.if+' THEN '+r.then+'（'+r.why+'）').join('\n')||'（无）';
   const cutoff=S.p.files.map(f=>f.ident&&f.ident.end||'').filter(Boolean).sort().pop()||today();
   const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V'+((S.p.ver||0)+1)+'，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(typeof posLine==='function'?posLine():'')+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
@@ -929,8 +928,9 @@ document.addEventListener('click', async ev=>{
   if(a==='skill') return buildSkill();
   if(a==='skillcur'){ S.p.skillCur=+v; await saveMeta(); note('当前使用 Skill V'+v+'。'+(+v<S.skills[S.skills.length-1].v?'回测页会提示策略需要按这个版本重新翻译。':''),'ok'); return render(); }
   if(a==='copy'){ const s=curSkill(); try{ await navigator.clipboard.writeText(skillWithRisk(s.md)+s.report); note('已复制到剪贴板。','ok'); }catch(_){ note('浏览器不允许复制，请手动选中文本复制。','err'); } return; }
-  if(a==='download'){ const s=curSkill(), nm=(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_'); const vs=(typeof verPicked==='function'&&S.bt)?verPicked():['std'];
-    try{ for(const k of vs){ const md=k==='std'?skillWithRisk(s.md.replace(/## 版本参数：[\s\S]*?(?=\n## )/,'')):skillWithRisk(variantMd(k)+'\n'+s.md); await S.dl.save({filename:'SKILL-'+nm+'-v'+s.v+(k==='std'?'':'-'+k)+'.md', data:(k==='std'?md.replace(/## 版本参数：[^\n]*\n\n[^\n]*\n/,''):md)+s.report}); } }catch(e){ note('下载没有完成。','err'); } return; }
+  if(a==='download'){ const s=curSkill(), nm=(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_'); 
+    /* Skill 只有一份，描述交易员本人；稳定版 / 激进版是策略的部署参数，在第 7 步单独导出 */
+    try{ const md=skillWithRisk(s.md.replace(/\n## 版本参数：[\s\S]*?(?=\n## |$)/,'')); await S.dl.save({filename:'SKILL-'+nm+'-v'+s.v+'.md', data:md+s.report}); }catch(e){ note('下载没有完成。','err'); } return; }
 });
 document.addEventListener('change', async ev=>{
   const t=ev.target; if(t.id==='psel'){ if(t.value) openProject(t.value); return; }

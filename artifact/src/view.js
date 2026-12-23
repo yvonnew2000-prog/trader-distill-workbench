@@ -244,14 +244,12 @@ function rdInSkill(){ return true; }
 function riskMd(){
   const r=rdGet(), E=rdEff(), a=E.auto, lv=S.bt&&S.bt.levSrc;
   const why=k=>k==='max_leverage'?(lv?'（交易员交易所设置 '+lv.lev+'x '+lv.mode+'）':'（取自蒸馏策略）'):a[k]!=null?'（交易员实际行为：'+rdWhy(k).replace(/^= /,'')+'）':'（交易员无此行为）';
-  const lines=['## 风控文档（独立于规则，优先级最高）','','风控字段一定都有，值按交易员的实际行为填写：他有这项行为就写他的数，没有就写“不设”。每次决策先检查本节，触发的条目优先于下面的开仓、加仓、平仓规则。','','### 交易员实际风控（标准版执行）',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(a[k],t)+why(k)),'- 单笔止损：不设（交易员实盘不止损，亏损时继续加仓等反弹）','- 数据缺失时：'+RD_MISS[E.g.missing||'skip']];
-  const ug=RD_G.filter(([k])=>k!=='max_leverage'&&E.src[k]==='user'), as=Object.entries(r.assets||{}).filter(([,x])=>RD_A.some(([k])=>k!=='max_leverage'&&rdNum(x[k])!=null));
-  lines.push('','### 使用者附加约束（只用于稳定版，非交易员本人行为）');
-  if(!ug.length&&!as.length) lines.push('- 无'); else { ug.forEach(([k,l,t])=>lines.push('- '+l+'：'+rdFmt(E.g[k],t))); as.forEach(([c,x])=>lines.push('- '+c+'：'+RD_A.filter(([k])=>k!=='max_leverage'&&rdNum(x[k])!=null).map(([k,l,t])=>l+' '+rdFmt(x[k],t)).join('；'))); }
+  const lines=['## 风控文档（独立于规则，优先级最高）','','风控字段一定都有，值按交易员的实际行为填写：他有这项行为就写他的数，没有就写“不设”。每次决策先检查本节，触发的条目优先于下面的开仓、加仓、平仓规则。','','### 交易员实际风控',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(a[k],t)+why(k)),'- 单笔止损：不设（交易员实盘不止损，亏损时继续加仓等反弹）','- 数据缺失时：'+RD_MISS[E.g.missing||'skip']];
+  /* 使用者附加约束属于策略的部署参数（稳定版），不写进 Skill */
   lines.push('');
   return lines.join('\n');
 }
-function skillWithRisk(md){ const sm=(typeof scopeMd==='function')?scopeMd():''; if(sm&&!/## 适用范围（用户已确认）/.test(md)){ /* 用户确认的范围替换 Skill 原来的“适用范围”一节，避免两处说法打架 */ const re=/(^|\n)## 适用范围[^\n]*\n[\s\S]*?(?=\n## |$)/; if(re.test(md)) md=md.replace(re,(m0,pre)=>pre+sm.trim()+'\n'); else { const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+sm:md.slice(0,i+1)+sm+'\n'+md.slice(i+1); } } const vm=(typeof variantMd==='function')?variantMd():''; if(vm&&!/## 版本参数：/.test(md)){ const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+vm:md.slice(0,i+1)+vm+'\n'+md.slice(i+1); } const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
+function skillWithRisk(md){ const sm=(typeof scopeMd==='function')?scopeMd():''; if(sm&&!/## 适用范围（用户已确认）/.test(md)){ /* 用户确认的范围替换 Skill 原来的“适用范围”一节，避免两处说法打架 */ const re=/(^|\n)## 适用范围[^\n]*\n[\s\S]*?(?=\n## |$)/; if(re.test(md)) md=md.replace(re,(m0,pre)=>pre+sm.trim()+'\n'); else { const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+sm:md.slice(0,i+1)+sm+'\n'+md.slice(i+1); } } const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
 function riskPanel(){
   const r=rdGet(), g=r.global||{}, coin=String(S.bt.cfg.asset||'').toUpperCase(), a=(r.assets||{})[coin]||{}, E=rdEff(), au=E.auto;
   const inp=(nm,v,ph)=>'<input name="'+nm+'" type="number" step="any" min="0" value="'+esc(rdNum(v)==null?'':v)+'" placeholder="'+esc(ph)+'" style="width:90px">';
@@ -272,7 +270,7 @@ document.addEventListener('submit', async ev=>{ if(ev.target.id!=='rdform') retu
   const r=JSON.parse(JSON.stringify(rdGet())); delete r.on; delete r.skill; r.global=r.global||{}; r.assets=r.assets||{};
   RD_G.forEach(([k])=>{ r.global[k]=rdNum(fd.get('g_'+k)); }); r.global.missing=fd.get('g_missing')||'skip';
   if(coin){ r.assets[coin]={}; RD_A.forEach(([k])=>{ r.assets[coin][k]=rdNum(fd.get('a_'+k)); }); }
-  S.p.risk=r; await saveMeta(); note('风控文档已保存。重新运行回测即可看到效果，第 6 步复制或下载的 Skill 已带上这一节。','ok'); render(); }, true);
+  S.p.risk=r; await saveMeta(); note('风控文档已保存。重新运行回测即可看到效果，Skill 里只写交易员实际风控；你的附加约束只进稳定版的部署参数。','ok'); render(); }, true);
 
 /* ---------- 产品：平台 × 用户级别 × 产品类型 ---------- */
 function prodGet(){ const c=S.bt.cfg; if(c.product) return Object.assign(PRODUCT.defaults(), c.product);

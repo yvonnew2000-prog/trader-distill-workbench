@@ -872,9 +872,8 @@ function evalRule(r){
   else if(!strong){ tier='watch'; why='证据不足（折算后 '+fmtW(evW)+' 条，需 ≥2 条：已确认或 75 分以上算 1 条，未验证算 0.5 条，未验证但来自不同资料互相印证时算 1 条；或 1 条 75 分以上的实盘证据）'; }
   else if(r.verify==='部分验证'||r.verify==='无法验证'){ tier='watch'; why='检验结果为“'+r.verify+'”'; }
   else { tier='in'; why=(tBacked?'实盘数据支撑，':'')+'硬门槛全过，证据达标（折算 '+fmtW(evW)+' 条）'+guardNote+prioNote; }
-  /* 回测归因 + K 线复盘写回的表现：合计 ≤ -10 的采纳规则降到观察区，其余在说明里注明 */
-  const pf=(typeof rulePerf==='function')?rulePerf(r.id):null;
-  if(pf&&pf.adj){ if(tier==='in'&&pf.adj<=-10&&!r.weakness){ tier='watch'; why='实际表现差（回测归因 '+(pf.bt?pf.bt.adj:0)+'，K 线复盘 '+(pf.ai?pf.ai.adj:0)+'，合计 '+pf.adj+'），降到观察区'; } else why+='；实际表现 '+(pf.adj>0?'+':'')+pf.adj; }
+  /* Skill 只描述交易员本人：回测归因 / K 线复盘的表现只在回测页展示，不改变规则分层，也不写进 Skill */
+  const pf=null;
   if(r.override){ tier=r.override; why='人工调整'; }
   return {tier, why, ev, allUnv, perf:pf};
 }
@@ -903,7 +902,7 @@ async function buildSkill(){
   S.busy='生成 Skill 中'; S.stop=false; S.ctl=new AbortController(); S.live=''; S.view='skill'; render();
   const offD=new Set(S.p.dimsOff||[]);
   const persona=liveItems().filter(i=>((i.kind==='画像'&&!offD.has('persona'))||((i.kind==='评价'||i.sub[0]==='E')&&!offD.has('others'))) && (i.status==='confirmed'||i.status==='edited'||scoreOf(i).v>=50)).slice(0,60).map(i=>'- ['+i.sub+'] '+i.text).join('\n')||'（无）';
-  const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+(r.perf?'，实际表现 '+(r.perf.adj>0?'+':'')+r.perf.adj+(r.perf.bt?'（回测 '+r.perf.bt.n+' 轮，累计 '+Math.round(r.perf.bt.ret*1000)/10+'%）':'')+(r.perf.ai&&r.perf.ai.note?'（K 线复盘：'+r.perf.ai.note+'）':''):'')+'）').join('\n');
+  const rl=inR.map(r=>'- '+r.id+' ['+r.sub+'·'+r.kind+'·'+r.asset+'] IF '+r.if+' THEN '+r.then+'（证据 '+r.ev.length+' 条'+(r.allUnv?'，未验证':'')+(r.weakness?'，由弱点改写':'')+(r.verify&&r.verify!=='不适用'?'，检验：'+r.verify:'')+(/受护栏约束/.test(r.why)?'，'+r.why.split('；').pop():'')+'）').join('\n');
   const watch=c.ev.filter(r=>r.tier==='watch').map(r=>'- '+r.id+' IF '+r.if+' THEN '+r.then+'（'+r.why+'）').join('\n')||'（无）';
   const cutoff=S.p.files.map(f=>f.ident&&f.ident.end||'').filter(Boolean).sort().pop()||today();
   const prompt='你是交易员蒸馏工作流第 6 步：生成交易员 Skill V'+((S.p.ver||0)+1)+'，Markdown 格式，可直接作为 Claude Skill 的 SKILL.md 使用。只能使用下面给出的规则和画像，不要编造新规则或数字。\n交易员：'+S.p.name+'\n资料截止：'+cutoff+'\n完整度：'+c.pct+'%'+'\n'+credLine()+'（写进“局限”一节）'+(typeof posLine==='function'?posLine():'')+(S.p.reviewSkipped?'（本版未经人工校对）':'')+'\n\n采纳的规则：\n'+rl+'\n\n观察区规则（不参与决策，只在局限里提及）：\n'+watch+'\n\n画像与他人评价：\n'+persona+'\n\n'+(dimsPrompt()?dimsPrompt()+'这些维度也不要写进 Skill 的使用方式和输入字段；“交易员画像”或“他人评价”被排除时，对应小节写“用户选择不纳入”。\n\n':'')+
@@ -1339,14 +1338,12 @@ function rdInSkill(){ return true; }
 function riskMd(){
   const r=rdGet(), E=rdEff(), a=E.auto, lv=S.bt&&S.bt.levSrc;
   const why=k=>k==='max_leverage'?(lv?'（交易员交易所设置 '+lv.lev+'x '+lv.mode+'）':'（取自蒸馏策略）'):a[k]!=null?'（交易员实际行为：'+rdWhy(k).replace(/^= /,'')+'）':'（交易员无此行为）';
-  const lines=['## 风控文档（独立于规则，优先级最高）','','风控字段一定都有，值按交易员的实际行为填写：他有这项行为就写他的数，没有就写“不设”。每次决策先检查本节，触发的条目优先于下面的开仓、加仓、平仓规则。','','### 交易员实际风控（标准版执行）',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(a[k],t)+why(k)),'- 单笔止损：不设（交易员实盘不止损，亏损时继续加仓等反弹）','- 数据缺失时：'+RD_MISS[E.g.missing||'skip']];
-  const ug=RD_G.filter(([k])=>k!=='max_leverage'&&E.src[k]==='user'), as=Object.entries(r.assets||{}).filter(([,x])=>RD_A.some(([k])=>k!=='max_leverage'&&rdNum(x[k])!=null));
-  lines.push('','### 使用者附加约束（只用于稳定版，非交易员本人行为）');
-  if(!ug.length&&!as.length) lines.push('- 无'); else { ug.forEach(([k,l,t])=>lines.push('- '+l+'：'+rdFmt(E.g[k],t))); as.forEach(([c,x])=>lines.push('- '+c+'：'+RD_A.filter(([k])=>k!=='max_leverage'&&rdNum(x[k])!=null).map(([k,l,t])=>l+' '+rdFmt(x[k],t)).join('；'))); }
+  const lines=['## 风控文档（独立于规则，优先级最高）','','风控字段一定都有，值按交易员的实际行为填写：他有这项行为就写他的数，没有就写“不设”。每次决策先检查本节，触发的条目优先于下面的开仓、加仓、平仓规则。','','### 交易员实际风控',...RD_G.map(([k,l,t])=>'- '+l+'：'+rdFmt(a[k],t)+why(k)),'- 单笔止损：不设（交易员实盘不止损，亏损时继续加仓等反弹）','- 数据缺失时：'+RD_MISS[E.g.missing||'skip']];
+  /* 使用者附加约束属于策略的部署参数（稳定版），不写进 Skill */
   lines.push('');
   return lines.join('\n');
 }
-function skillWithRisk(md){ const sm=(typeof scopeMd==='function')?scopeMd():''; if(sm&&!/## 适用范围（用户已确认）/.test(md)){ /* 用户确认的范围替换 Skill 原来的“适用范围”一节，避免两处说法打架 */ const re=/(^|\n)## 适用范围[^\n]*\n[\s\S]*?(?=\n## |$)/; if(re.test(md)) md=md.replace(re,(m0,pre)=>pre+sm.trim()+'\n'); else { const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+sm:md.slice(0,i+1)+sm+'\n'+md.slice(i+1); } } const vm=(typeof variantMd==='function')?variantMd():''; if(vm&&!/## 版本参数：/.test(md)){ const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+vm:md.slice(0,i+1)+vm+'\n'+md.slice(i+1); } const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
+function skillWithRisk(md){ const sm=(typeof scopeMd==='function')?scopeMd():''; if(sm&&!/## 适用范围（用户已确认）/.test(md)){ /* 用户确认的范围替换 Skill 原来的“适用范围”一节，避免两处说法打架 */ const re=/(^|\n)## 适用范围[^\n]*\n[\s\S]*?(?=\n## |$)/; if(re.test(md)) md=md.replace(re,(m0,pre)=>pre+sm.trim()+'\n'); else { const i=md.indexOf('\n## '); md=i<0?md+'\n\n'+sm:md.slice(0,i+1)+sm+'\n'+md.slice(i+1); } } const rm=riskMd(); if(!rm||/## 风控文档（独立于规则/.test(md)) return md; const i=md.indexOf('\n## '); return i<0?md+'\n\n'+rm:md.slice(0,i+1)+rm+'\n'+md.slice(i+1); }
 function riskPanel(){
   const r=rdGet(), g=r.global||{}, coin=String(S.bt.cfg.asset||'').toUpperCase(), a=(r.assets||{})[coin]||{}, E=rdEff(), au=E.auto;
   const inp=(nm,v,ph)=>'<input name="'+nm+'" type="number" step="any" min="0" value="'+esc(rdNum(v)==null?'':v)+'" placeholder="'+esc(ph)+'" style="width:90px">';
@@ -1367,7 +1364,7 @@ document.addEventListener('submit', async ev=>{ if(ev.target.id!=='rdform') retu
   const r=JSON.parse(JSON.stringify(rdGet())); delete r.on; delete r.skill; r.global=r.global||{}; r.assets=r.assets||{};
   RD_G.forEach(([k])=>{ r.global[k]=rdNum(fd.get('g_'+k)); }); r.global.missing=fd.get('g_missing')||'skip';
   if(coin){ r.assets[coin]={}; RD_A.forEach(([k])=>{ r.assets[coin][k]=rdNum(fd.get('a_'+k)); }); }
-  S.p.risk=r; await saveMeta(); note('风控文档已保存。重新运行回测即可看到效果，第 6 步复制或下载的 Skill 已带上这一节。','ok'); render(); }, true);
+  S.p.risk=r; await saveMeta(); note('风控文档已保存。重新运行回测即可看到效果，Skill 里只写交易员实际风控；你的附加约束只进稳定版的部署参数。','ok'); render(); }, true);
 
 /* ---------- 产品：平台 × 用户级别 × 产品类型 ---------- */
 function prodGet(){ const c=S.bt.cfg; if(c.product) return Object.assign(PRODUCT.defaults(), c.product);
@@ -1561,6 +1558,17 @@ function runVariants(){ const c=S.bt.ctx; if(!c) return note('先运行一次回
 function verPicked(){ const p=S.bt&&S.bt.varPick; return Array.isArray(p)?p:p?[p]:['std']; }
 function variantMd(k){ const V=S.bt&&S.bt.variants; const key=k||verPicked().find(x=>x!=='std'); if(!key||key==='std'||!V||!V.rows[key]||!V.rows[key].v) return ''; const v=V.rows[key].v, I=VER_INFO[key];
   return '## 版本参数：'+I.name+'（风险层已调整，非交易员原规则）\n\n本 Skill 包以'+I.name+'运行，信号规则与标准版相同，只调整风控层：最大杠杆 '+v.lev+' 倍（蒸馏杠杆 '+V.L0+' 倍 × '+v.scale+'）；每批仓位 × '+v.size+'；止损幅度 × '+v.stop+'；风控文档的单日亏损 / 停机线 × '+v.halt+(v.consec?'；连亏停机次数 +'+v.consec:'')+'。'+(v.user?'另外叠加风控文档里“使用者附加约束”一节的全部条目。':'')+(V.rows[key].status==='miss'?'本版未达稳定版回撤目标。':'')+'\n'; }
+/* 部署参数：策略 JSON + 风控 + 版本参数，按选用的版本各导出一份；和 Skill 分开 */
+function deployDoc(k){ const b=S.bt, V=b.variants, coin=String(b.cfg.asset||'').toUpperCase(); let st; try{ st=JSON.parse(b.text); }catch(_){ return null; }
+  const row=V&&V.rows&&V.rows[k], v=k==='std'?null:row&&row.v; if(k!=='std'&&!v) return null;
+  const base=rdMerged(coin, !!(v&&v.user)); const {s, d}=applyVer(st, base, v, V?V.L0:null);
+  const m=row&&row.full; const sk=curSkill();
+  return {version:VER_INFO[k].name, trader:S.p.name, skill:sk?'SKILL-v'+sk.v:null, asset:coin, generated_at:new Date().toISOString(),
+    note:k==='std'?'标准版：策略与风控都按交易员本人行为。':VER_INFO[k].name+'：信号规则与标准版相同，只调整风险层'+(v.user?'，并叠加使用者附加约束':'')+'，不是交易员本人的做法。',
+    params:v||null, strategy:s, risk_doc:d, user_constraints:v&&v.user?rdMerged(coin,true):null,
+    backtest:m?{total_return:m.ret, max_drawdown:m.mdd, realized_mdd:m.rmdd, sharpe:m.sharpe, trades:m.trades, win_rate:m.win, avg_leverage:m.lev, oos:row.oos}:null}; }
+async function deployExport(){ const nm=(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_'); let n=0;
+  try{ for(const k of verPicked()){ const d=deployDoc(k); if(!d) continue; await S.dl.save({filename:'DEPLOY-'+nm+'-'+k+'.json', data:JSON.stringify(d,null,2)}); n++; } note(n?'已导出 '+n+' 份部署参数。':'没有可导出的版本：先运行回测和版本搜索。', n?'ok':'err'); }catch(e){ note('导出没有完成。','err'); } }
 function variantPanel(){ const b=S.bt; if(b.variants&&!(b.variants.rows&&b.variants.rows.std&&b.variants.rows.std.full)) b.variants=null; /* 旧版格式作废，需重新生成 */ const V=b.variants, has=!!b.ctx, UM=userMode(), picked=verPicked();
   const cell=v=>v==null?'—':pct(v), col=v=>v>0?'var(--hi)':v<0?'var(--lo)':'inherit';
   const row=k=>{ const x=V&&V.rows[k], I=VER_INFO[k]; if(!x) return ''; if(x.status==='none') return '<tr><td><b>'+I.name+'</b><div class="small mute">'+I.pos+'</div></td><td colspan="10" class="small" style="color:var(--mid)">'+esc(x.why)+'</td><td></td></tr>';
@@ -1568,8 +1576,8 @@ function variantPanel(){ const b=S.bt; if(b.variants&&!(b.variants.rows&&b.varia
     return '<tr'+(on?' style="background:var(--panel2)"':'')+'><td><b>'+I.name+'</b>'+(x.status==='miss'?' <span class="tag lo">未达目标</span>':'')+'<div class="small mute">'+I.pos+'</div>'+(!UM&&x.v?'<div class="small mute">杠杆 '+x.v.lev+' 倍 · 仓位 ×'+x.v.size+' · 止损 ×'+x.v.stop+' · 熔断 ×'+x.v.halt+(x.v.consec?' · 连亏 +'+x.v.consec:'')+'</div>':'')+'</td>'+
       '<td class="num" style="color:'+col(f.ret)+'">'+cell(f.ret)+'</td><td class="num">'+cell(f.rmdd)+'</td><td class="num">'+cell(f.mdd)+'</td><td class="num">'+(f.sharpe||0).toFixed(2)+'</td><td class="num">'+f.trades+'</td><td class="num">'+pct(f.win,0)+'</td><td class="num">'+(f.hold==null?'—':f.hold.toFixed(1)+' 天')+'</td><td class="num">'+(f.fee==null?'—':(f.fee*100).toFixed(2)+'%')+'</td><td class="num" style="color:'+col(x.oos)+'">'+cell(x.oos)+'</td><td>'+risk+'</td>'+
       '<td><label class="small row" style="gap:4px"><input type="checkbox" data-act="varpick" data-k="'+k+'"'+(on?' checked':'')+'> 选用</label></td></tr>'; };
-  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>三版本：稳定版 / 标准版 / 激进版</h3><p class="small mute">三个版本默认共用同一套信号逻辑，只在风险控制层不同；不存在同时高收益、低回撤的版本。具体参数已封装，不在界面展示。'+(V&&V.split?'训练集 '+V.split.train[0]+' → '+V.split.train[1]+'（只在这里调参），样本外 = 之后全部（只验证）。':'')+'可多选，每个选中的版本生成一个独立的 Skill 包。</p></div>'+
-    '<button class="sm'+(V?'':' pri')+'" data-act="varrun"'+(has&&!S.busy?'':' disabled')+'>'+(V?'重新生成':'生成三个版本')+'</button></div>'+(has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>')+
+  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>三版本：稳定版 / 标准版 / 激进版</h3><p class="small mute">三个版本默认共用同一套信号逻辑，只在风险控制层不同；不存在同时高收益、低回撤的版本。具体参数已封装，不在界面展示。'+(V&&V.split?'训练集 '+V.split.train[0]+' → '+V.split.train[1]+'（只在这里调参），样本外 = 之后全部（只验证）。':'')+'可多选，每个选中的版本导出一份独立的部署参数（策略 JSON + 风控 + 版本参数）。Skill 只有一份，描述交易员本人，不含版本参数。</p></div>'+
+    '<button class="sm" data-act="deployexp"'+(b.text?'':' disabled')+' title="策略 JSON + 风控 + 版本参数，和 Skill 分开">导出部署参数</button><button class="sm'+(V?'':' pri')+'" data-act="varrun"'+(has&&!S.busy?'':' disabled')+'>'+(V?'重新生成':'生成三个版本')+'</button></div>'+(has?'':'<p class="small" style="color:var(--mid)">先在上面运行一次回测。</p>')+
     (V?'<div class="scroll" style="margin-top:8px"><table><thead><tr><th>版本</th><th class="num">总收益</th><th class="num">已实现回撤</th><th class="num">未实现回撤</th><th class="num">Sharpe</th><th class="num">交易笔数</th><th class="num">胜率</th><th class="num">平均持仓</th><th class="num">手续费占比</th><th class="num">样本外</th><th>风险等级</th><th></th></tr></thead><tbody>'+['stable','std','aggr'].map(row).join('')+'</tbody></table></div>'+(V.skillV!==b.skillV?'<p class="small" style="color:var(--mid)">这组是按旧策略生成的，点“重新生成”更新。</p>':''):'')+'</div>'; }
 
 /* ---------- 三1 变量对照：每次只改一个筛选阈值，其他不变 ---------- */
@@ -1601,7 +1609,7 @@ function varTestPanel(){ const b=S.bt; if(b.vartest&&!(b.vartest.rows||[]).some(
 /* ---------- 三2 规则收益归因 + Claude 结合 K 线复盘交易员操作 → 调整 If-Then 评分 ---------- */
 function rulePerf(id){ const p=S.rules&&S.rules.perf; if(!p) return null; const b=(p.bt||{})[id], a=(p.ai||{})[id]; if(!b&&!a) return null; return {bt:b||null, ai:a||null, adj:labClamp((b?b.adj:0)+(a?a.adj:0),-20,20)}; }
 async function writeBackPerf(){ const r=S.bt.result, c=S.bt.ctx; if(!r||!c||!S.rules) return; const attr=labAttr(r, c.base.capital);
-  S.rules.perf=Object.assign({}, S.rules.perf||{}, {bt:attr, btAt:Date.now(), btSkillV:S.bt.skillV}); await saveRules(); note('已把每条规则的回测收益写回第 5 步的规则评分。重新生成 Skill 时会带上。','ok'); render(); }
+  S.rules.perf=Object.assign({}, S.rules.perf||{}, {bt:attr, btAt:Date.now(), btSkillV:S.bt.skillV}); await saveRules(); note('已保存每条规则的回测归因，只在回测页展示，不影响规则和 Skill。','ok'); render(); }
 async function klineReview(){ const c=S.bt.ctx; if(!c||S.busy) return; const coin=S.bt.result.asset, acts=await labActs(coin);
   if(!acts.seg.length) return note('没有找到交易员在 '+coin+' 上的链上交易段，K 线复盘需要先在第 1 步导入地址。','err');
   const F=c.F||(c.F=BT.features(c.bars,c.fund)), idx=new Map(c.bars.map((b,i)=>[isoDay(b.t),i])), px=i=>c.bars[i]&&c.bars[i].c;
@@ -1624,14 +1632,14 @@ function perfPanel(){ const r=S.bt.result, c=S.bt.ctx; if(!r) return ''; const c
   const ids=[...new Set([...Object.keys(attr), ...Object.keys(P.ai||{})])].sort((a,b)=>+a.slice(1)-+b.slice(1));
   const rows=ids.map(id=>{ const a=attr[id], ai=(P.ai||{})[id], tot=labClamp((a?a.adj:0)+(ai?ai.adj:0),-20,20); return '<tr><td>'+esc(id)+'</td><td>'+(a?a.role:'—')+'</td><td class="num">'+(a?a.n:'—')+'</td><td class="num">'+(a?Math.round(a.win/a.n*100)+'%':'—')+'</td><td class="num" style="color:'+(a&&a.pnl>0?'var(--hi)':a&&a.pnl<0?'var(--lo)':'inherit')+'">'+(a?fmtN(Math.round(a.pnl)):'—')+'</td><td class="num">'+(a?(a.adj>0?'+':'')+a.adj+(a.n<3?' <span class="small mute">样本不足</span>':''):'—')+'</td><td class="num">'+(ai?ai.good+' / '+ai.bad:'—')+'</td><td class="num">'+(ai?(ai.adj>0?'+':'')+ai.adj:'—')+'</td><td class="num"><b>'+(tot>0?'+':'')+tot+'</b></td><td class="small">'+esc(ai?ai.note:'')+'</td></tr>'; }).join('');
   const segs=(P.aiSegs||[]); const segT=segs.length?'<details style="margin-top:6px"><summary class="small">逐段评判（'+segs.length+' 段：对 '+segs.filter(x=>x.v==='good').length+'，错 '+segs.filter(x=>x.v==='bad').length+'）</summary><ul class="small">'+segs.map(x=>'<li>'+esc(x.id)+' · '+(x.v==='good'?'<span style="color:var(--hi)">对</span>':x.v==='bad'?'<span style="color:var(--lo)">错</span>':'中性')+(x.rule?' · '+esc(x.rule):'')+' · '+esc(x.why)+'</li>').join('')+'</ul></details>':'';
-  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>规则实际收益 → 调整 If-Then 评分</h3><p class="small mute">不只拟合交易员做了什么，还看规则实际赚不赚钱、交易员的操作在 K 线上对不对。回测归因：每一轮的盈亏记到开仓规则和离场规则，至少 3 轮才调分，按“该规则累计盈亏占本金 % ÷ 2”换算，范围 ±15。K 线复盘：Claude 逐段评判交易员真实操作，按规则汇总给 ±10。两项相加（上限 ±20）写回第 5 步：调整 ≤ -10 的采纳规则会降到观察区，生成 Skill 时也会带上这些表现。</p></div>'+
-    '<div class="row"><button class="sm" data-act="perfwb"'+(c&&S.rules?'':' disabled')+'>写回回测归因</button><button class="sm" data-act="klrev"'+(c&&!S.busy?'':' disabled')+'>Claude 结合 K 线复盘</button></div></div>'+
+  return '<div class="panel" style="margin-top:10px"><div class="row" style="justify-content:space-between"><div><h3>规则实际收益（策略检验，不影响 Skill）</h3><p class="small mute">不只拟合交易员做了什么，还看规则实际赚不赚钱、交易员的操作在 K 线上对不对。回测归因：每一轮的盈亏记到开仓规则和离场规则，至少 3 轮才调分，按“该规则累计盈亏占本金 % ÷ 2”换算，范围 ±15。K 线复盘：Claude 逐段评判交易员真实操作，按规则汇总给 ±10。两项相加（上限 ±20），只用来检验翻译出的策略，<b>不改变第 5 步的规则分层，也不写进 Skill</b>（Skill 只描述交易员本人）。</p></div>'+
+    '<div class="row"><button class="sm" data-act="perfwb"'+(c&&S.rules?'':' disabled')+'>保存回测归因</button><button class="sm" data-act="klrev"'+(c&&!S.busy?'':' disabled')+'>Claude 结合 K 线复盘</button></div></div>'+
     (P.btAt?'<p class="small mute">回测归因上次写回：'+new Date(P.btAt).toLocaleString('zh-CN',{hour12:false})+(P.btSkillV&&P.btSkillV!==S.bt.skillV?'（按旧策略）':'')+'</p>':'')+
     (P.aiSummary?'<div class="banner" style="margin-top:6px"><b>K 线复盘结论</b>（'+P.aiN+' 段）：'+esc(P.aiSummary)+'</div>':'')+
     (rows?'<div class="scroll" style="margin-top:8px"><table><thead><tr><th>规则</th><th>角色</th><th class="num">轮数</th><th class="num">胜率</th><th class="num">累计盈亏</th><th class="num">回测调整</th><th class="num">K 线 对/错</th><th class="num">K 线调整</th><th class="num">合计</th><th>复盘结论</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<p class="small mute">这次回测里没有带编号的成交。</p>')+segT+'</div>'; }
 
 document.addEventListener('click', ev=>{ const b=ev.target.closest&&ev.target.closest('[data-act]'); if(!b||!S.bt) return; const a=b.dataset.act;
-  if(a==='varrun') runVariants(); if(a==='vartest') runVarTest(); if(a==='perfwb') writeBackPerf(); if(a==='klrev') klineReview();
+  if(a==='deployexp') deployExport(); if(a==='varrun') runVariants(); if(a==='vartest') runVarTest(); if(a==='perfwb') writeBackPerf(); if(a==='klrev') klineReview();
   if(a==='varpick'){ let cur=verPicked().slice(); const k=b.dataset.k; cur=cur.includes(k)?cur.filter(x=>x!==k):cur.concat([k]); if(!cur.length) cur=['std']; S.bt.varPick=cur; btSave(); render(); } });
 
 /* ---------- 资料评分与等级（SOP 2.2–2.4，满分 100） ----------
@@ -1900,8 +1908,9 @@ document.addEventListener('click', async ev=>{
   if(a==='skill') return buildSkill();
   if(a==='skillcur'){ S.p.skillCur=+v; await saveMeta(); note('当前使用 Skill V'+v+'。'+(+v<S.skills[S.skills.length-1].v?'回测页会提示策略需要按这个版本重新翻译。':''),'ok'); return render(); }
   if(a==='copy'){ const s=curSkill(); try{ await navigator.clipboard.writeText(skillWithRisk(s.md)+s.report); note('已复制到剪贴板。','ok'); }catch(_){ note('浏览器不允许复制，请手动选中文本复制。','err'); } return; }
-  if(a==='download'){ const s=curSkill(), nm=(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_'); const vs=(typeof verPicked==='function'&&S.bt)?verPicked():['std'];
-    try{ for(const k of vs){ const md=k==='std'?skillWithRisk(s.md.replace(/## 版本参数：[\s\S]*?(?=\n## )/,'')):skillWithRisk(variantMd(k)+'\n'+s.md); await S.dl.save({filename:'SKILL-'+nm+'-v'+s.v+(k==='std'?'':'-'+k)+'.md', data:(k==='std'?md.replace(/## 版本参数：[^\n]*\n\n[^\n]*\n/,''):md)+s.report}); } }catch(e){ note('下载没有完成。','err'); } return; }
+  if(a==='download'){ const s=curSkill(), nm=(S.p.name||'trader').replace(/[\\/:*?"<>|\s]+/g,'_'); 
+    /* Skill 只有一份，描述交易员本人；稳定版 / 激进版是策略的部署参数，在第 7 步单独导出 */
+    try{ const md=skillWithRisk(s.md.replace(/\n## 版本参数：[\s\S]*?(?=\n## |$)/,'')); await S.dl.save({filename:'SKILL-'+nm+'-v'+s.v+'.md', data:md+s.report}); }catch(e){ note('下载没有完成。','err'); } return; }
 });
 document.addEventListener('change', async ev=>{
   const t=ev.target; if(t.id==='psel'){ if(t.value) openProject(t.value); return; }
